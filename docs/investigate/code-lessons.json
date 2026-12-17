@@ -1,0 +1,5956 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-17T23:12:43.479Z",
+  "files": {
+    "README.md": {
+      "overview": "从收入指标切入，理解自动生成的语义层怎样帮助智能体解释业务问题。阅读时分别追踪两个问题。哪些信息能从表结构中获得？哪些口径需要财务专家确认？",
+      "sections": [
+        {
+          "title": "谁来定义收入",
+          "lineRange": [
+            12,
+            35
+          ],
+          "explanation": "表结构和历史查询可以帮助系统起草业务定义，但通常无法确定收入应在何时确认。专家需要核定口径，再用真实问题检验智能体能否稳定复用这些定义。",
+          "tourOrder": 1
+        },
+        {
+          "title": "拆解业务定义",
+          "lineRange": [
+            144,
+            178
+          ],
+          "explanation": "逐行读六项要素表。术语描述业务概念，列属性定位源字段，SQL 属性记录计算方式。以净收入为例，退款金额来自哪一列、怎样扣减、谁复核过，分别对应映射、指标与认证。",
+          "tourOrder": 1
+        },
+        {
+          "title": "追踪回答过程",
+          "lineRange": [
+            191,
+            205
+          ],
+          "explanation": "模型用 `retrieve` 寻找定义、列和连接路径，再用 `run_sql` 检查草稿。提交时遇到的错误会反馈给模型，使它有机会修正查询。",
+          "tourOrder": 1
+        },
+        {
+          "title": "用相同问题比较",
+          "lineRange": [
+            469,
+            475
+          ],
+          "explanation": "评估工具让同一模型在有、无本体两种条件下回答固定问题。用经业务人员核验的 SQL 作为参考，可以检查是否真的提高了答案准确率。",
+          "tourOrder": 1
+        }
+      ]
+    },
+    "auto_ontology/ingestion_service/__main__.py": {
+      "overview": "摄取服务把 HTTP 路由与后台调度器放在同一个 FastAPI 应用中。沿启动顺序阅读，能看到首次编译如何等待目录就绪，以及哪些任务受功能开关控制。",
+      "sections": [
+        {
+          "title": "先确认存储可用",
+          "lineRange": [
+            55,
+            79
+          ],
+          "explanation": "启动先调用 `require_current_schema()` 检查数据库结构，避免无人值守的写入任务中途失败。语义调度器接收数据调度器作为依赖，首次编译要等待首轮摄取结束。三个调度器都保存在应用状态中，供路由按需触发。",
+          "tourOrder": 3
+        },
+        {
+          "title": "控制任务启停",
+          "lineRange": [
+            81,
+            100
+          ],
+          "explanation": "数据采集和上传对话构图调度器随应用启动。语义编译受 `semantic_compilation_enabled` 控制，运行中启用后可以按需启动。退出时，`finally` 依次等待三个调度器停止。",
+          "tourOrder": 3
+        },
+        {
+          "title": "追踪进程退出",
+          "lineRange": [
+            103,
+            136
+          ],
+          "explanation": "应用注册摄取路由并交由 Uvicorn 监听，端口默认是 3002。若服务结束时仍有构图线程，进程会关闭日志并直接退出，未完成任务可在租约到期后由新进程重新领取。",
+          "tourOrder": 3
+        }
+      ]
+    },
+    "auto_ontology/semantic/compile.py": {
+      "overview": "这里把逐表处理、跨表关联和属性补全串成一轮语义编译。重点观察阶段顺序与异常处理，部分表成功时，后续步骤仍有机会利用这些结果。",
+      "sections": [
+        {
+          "title": "限制模型并发",
+          "lineRange": [
+            33,
+            75
+          ],
+          "explanation": "多张表并行编译，每张表又可能发起多次模型调用。入口用 `limit_inflight` 为整轮编译设定并发上限，默认允许六个请求同时进行，减少端点过载。",
+          "tourOrder": 5
+        },
+        {
+          "title": "区分失败与取消",
+          "lineRange": [
+            78,
+            134
+          ],
+          "explanation": "逐表阶段如果抛出 `TableCompilationError`，编排器会记住成功数和失败表标识。若此时收到取消请求，就跳过耗时的跨表阶段，同时保留原有失败信息。",
+          "tourOrder": 5
+        },
+        {
+          "title": "先整理再连接",
+          "lineRange": [
+            136,
+            176
+          ],
+          "explanation": "程序按开关识别术语家族，接着先识别扩展表，避免后续再次为已调整的键建立连接。语义外键解析与未匹配外键补挂都接收失败表清单，减少不完整元数据的干扰。",
+          "tourOrder": 5
+        },
+        {
+          "title": "补齐指标并报告结果",
+          "lineRange": [
+            178,
+            272
+          ],
+          "explanation": "历史查询建议、桥表属性和列属性描述分别由独立开关控制。后续阶段再次失败时，异常链保留两个阶段的信息。运行到末尾仍会重新抛出已有的逐表异常，调度器据此区分完全成功和部分完成。",
+          "tourOrder": 5
+        }
+      ]
+    },
+    "auto_ontology/server/terms/router.py": {
+      "overview": "术语页面通过这些路由筛选术语、查看来源列与计算属性，并保存专家的修订。阅读时注意，名称、描述和列属性各自有认证信息，页面显示的汇总状态需要重新计算。",
+      "sections": [
+        {
+          "title": "分页筛选术语",
+          "lineRange": [
+            58,
+            140
+          ],
+          "explanation": "同组筛选条件任选其一，各组之间同时满足。列表一次带回当前页术语的区域与属性计数，避免每张卡片都发起额外请求。未知认证状态会返回 422。",
+          "tourOrder": 6
+        },
+        {
+          "title": "核对并更新列属性",
+          "lineRange": [
+            143,
+            235
+          ],
+          "explanation": "读取列属性时可以沿主列和引用列定位源字段。修改时路由检查编辑权限和空名称，交给服务层处理样本及认证。返回的 `term_certification` 让页面直接显示重新计算后的术语状态。",
+          "tourOrder": 6
+        },
+        {
+          "title": "单独读取计算属性",
+          "lineRange": [
+            238,
+            261
+          ],
+          "explanation": "SQL 属性按术语分页读取，适合核对收入等派生指标。即使只提交了 `skip`，也要单独统计总数，因为当前返回的记录数可能只覆盖末尾几条。",
+          "tourOrder": 6
+        },
+        {
+          "title": "区分认证与内容变更",
+          "lineRange": [
+            264,
+            338
+          ],
+          "explanation": "仅更新认证标记时，已有向量可以继续使用。提交名称或描述会触发向量刷新，名称实际改变还会清除依赖该名称的 SQL 属性描述建议。末尾的详情接口把关联术语一并返回。",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "auto_ontology/retrieval/text_to_sql/react/loop.py": {
+      "overview": "ReAct 循环把模型输出、工具结果和剩余预算串联成一次问答。可以先从底部的 `run_episode` 阅读，再沿工具分发回到检索和提交函数，观察失败如何变成下一轮的线索。",
+      "sections": [
+        {
+          "title": "检查提交条件",
+          "lineRange": [
+            126,
+            258
+          ],
+          "explanation": "纯文字答复要求本轮已查阅可用的信息或对话来源。SQL 提交要通过目录校验、连接扇出和需求检查，还能复用刚执行过的相同查询结果。若由外部评分器执行或已无查询预算，这里可能接收尚未运行的 SQL。",
+          "tourOrder": 8
+        },
+        {
+          "title": "按目的检索",
+          "lineRange": [
+            331,
+            386
+          ],
+          "explanation": "检索入口依据 `purpose` 和本轮可用能力选择知识、目录说明、对话或 SQL 检索。请求未启用的来源会收到可用选项提示。信息检索成功返回后才记录已查阅状态，异常不会被当成检索证据。",
+          "tourOrder": 8
+        },
+        {
+          "title": "决定可用工具",
+          "lineRange": [
+            538,
+            687
+          ],
+          "explanation": "分发器检查工具是否在当前允许列表中，省略检索目的时选取本轮可用的第一个来源。进入新一轮时，程序依据模式、剩余查询和提问预算重新选择工具。评分场景下即使查询预算耗尽，也可能保留资料检索。",
+          "tourOrder": 8
+        },
+        {
+          "title": "将观察结果送回模型",
+          "lineRange": [
+            689,
+            823
+          ],
+          "explanation": "工具列表改变时才重新绑定模型。重复且不需要再次执行的调用仍会消耗次数，以免循环停滞。工具返回内容会被追加到消息与轨迹中，接受提交、完成预测或耗尽预算时返回相应结果。",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "auto_ontology/retrieval/text_to_sql/react/fanout.py": {
+      "overview": "该模块检查多表连接是否让一个聚合重复读取同一笔金额。设一笔订单有三条退款记录，直接连接后再对订单金额求和，原金额就可能被计算三次。检查器依赖目录已有的键和采样证据。",
+      "sections": [
+        {
+          "title": "识别重复键",
+          "lineRange": [
+            59,
+            120
+          ],
+          "explanation": "目录里的单列主键和测得唯一的列进入唯一列集合。去重比例小于 1 表示采样观察到了重复值。诊断信息会提示先按连接键汇总明细，再连接到订单表。",
+          "tourOrder": 9
+        },
+        {
+          "title": "逐层定位聚合来源",
+          "lineRange": [
+            131,
+            246
+          ],
+          "explanation": "程序借助 sqlglot 分别遍历每个 SELECT 作用域，缓存已读过的键统计。分析聚合时还要区分真正被求和的列和仅用于 CASE 条件的列，避免把过滤条件误当成金额来源。",
+          "tourOrder": 9
+        },
+        {
+          "title": "排除已消除的重复",
+          "lineRange": [
+            344,
+            401
+          ],
+          "explanation": "检查只针对连接键明确且有重复证据的物理表。若分组已经包含明细唯一键，或过滤条件把每个连接键关联的明细限制到至多一行，程序就不再报告这一风险。",
+          "tourOrder": 9
+        },
+        {
+          "title": "理解告警的边界",
+          "lineRange": [
+            446,
+            534
+          ],
+          "explanation": "表名有歧义或统计查询失败时，检查器会放弃本次判定，因此没有警告也需要核对业务粒度。试运行只提示风险，正式提交通常只拦截同一条 SQL 一次，最后一次作答也会放行。",
+          "tourOrder": 9
+        }
+      ]
+    },
+    "docker-compose.yml": {
+      "overview": "从 Compose 的启动条件可以还原本地请求经过的服务。浏览器连接前端，前端调用后端，后端还能要求摄取服务刷新目录。三个服务共享 PostgreSQL。",
+      "sections": [
+        {
+          "title": "数据库与持久卷",
+          "explanation": "PostgreSQL 镜像预装 pgvector，数据库文件和 pgAdmin 配置分别写入命名卷。注意容器内的数据库端口固定为 5432，主机映射端口则由环境变量指定。",
+          "lineRange": [
+            5,
+            37
+          ],
+          "tourOrder": 2
+        },
+        {
+          "title": "两个 Python 入口",
+          "explanation": "业务服务和摄取服务共享镜像，后者用 `ingestion_service` 命令在 3002 端口启动。它单独检查存活端点，避免把短暂的数据库故障误判为进程崩溃。",
+          "lineRange": [
+            39,
+            110
+          ],
+          "tourOrder": 2
+        },
+        {
+          "title": "并行准备两套表",
+          "explanation": "数据库通过健康检查后，Alembic 和 Prisma 可以分别准备 `public` 与 `frontend` 模式。回看业务服务的依赖列表，聊天记录会写入 Prisma 管理的表，因此它需要等两项迁移都成功。",
+          "lineRange": [
+            112,
+            162
+          ],
+          "tourOrder": 2
+        },
+        {
+          "title": "前端启动条件",
+          "explanation": "前端通过容器网络访问 3001 端口，并将自己的 3000 端口映射给用户。启动时需要同步管理员账号，因此依赖条件明确要求后端通过健康检查。",
+          "lineRange": [
+            164,
+            191
+          ],
+          "tourOrder": 2
+        }
+      ]
+    },
+    "auto_ontology/catalog/ingest.py": {
+      "overview": "目录刷新会改变业务定义所依赖的物理结构。沿着 ingest_catalog 的执行顺序，可以看到刷新前记录旧绑定、写入新目录和刷新后复查三个动作。",
+      "sections": [
+        {
+          "title": "摄取与返回结果",
+          "explanation": "连接器先抽取元数据，写入过程按来源方言处理各个模式。返回的两个 DataFrame 已含表和列的标识，后续向量化可以直接使用。没有输入时也保持这对返回值的结构。",
+          "lineRange": [
+            34,
+            68
+          ],
+          "tourOrder": 3
+        },
+        {
+          "title": "补录认证基线",
+          "explanation": "旧版已认证属性可能缺少复核记录，刷新前先用现有目录补录。暂时无法验证的 SQL 会留到刷新后重试，因为新目录可能补齐它引用的列。",
+          "lineRange": [
+            71,
+            137
+          ],
+          "tourOrder": 3
+        },
+        {
+          "title": "标记失效定义",
+          "explanation": "写入完成后，SQL 属性和列属性分别检测不兼容的绑定。检查出错会记日志并继续，分析刷新结果时还需查看复核是否真正完成。",
+          "lineRange": [
+            140,
+            171
+          ],
+          "tourOrder": 3
+        }
+      ]
+    },
+    "auto_ontology/semantic/visit_enter.py": {
+      "overview": "单表处理把目录里的物理列转成可供专家复核的术语和属性。重点跟踪 process_table 中三种不同决策，哪些值允许采样，哪些列代表关联，哪些业务定义能够保存。",
+      "sections": [
+        {
+          "title": "采样前的隐私检查",
+          "explanation": "唯一性分析、样本保存和日期识别可以分别开关。若读取 PII 标签失败，代码清除列样本并跳过采样，防止历史值进入提示词。采样熔断器还会避免在无响应的数据仓库上逐表等待超时。",
+          "lineRange": [
+            1197,
+            1321
+          ],
+          "tourOrder": 5
+        },
+        {
+          "title": "筛选关联键",
+          "explanation": "模型建议的外键与数据库声明的外键取并集。探查键值前还要排除敏感列和无用列。标记带额外字段的关联表时，模型判断和至少两个外键角色都要满足条件。",
+          "lineRange": [
+            1323,
+            1378
+          ],
+          "tourOrder": 5
+        },
+        {
+          "title": "从字段提议术语",
+          "explanation": "系统可先为缺少说明的非外键列补写描述，再按列生成属性候选。检查 `terms_with_assignments` 的输出可以看到，只有实际分配到候选列的术语才继续写入。",
+          "lineRange": [
+            1380,
+            1424
+          ],
+          "tourOrder": 5
+        },
+        {
+          "title": "有序提交与派生指标",
+          "explanation": "写入术语和生成向量的操作受提交顺序控制，以免并行处理时发生重名冲突。可选的 SQL 属性提取在退出提交区后执行，失败的术语名单会随处理结果一起返回。",
+          "lineRange": [
+            1426,
+            1511
+          ],
+          "tourOrder": 5
+        }
+      ]
+    },
+    "frontend/app/api/chat/completions/route.ts": {
+      "overview": "这条 Next.js 路由把用户问题转给 FastAPI，再把服务器发送事件流交给浏览器。它把聊天权限、历史写入权限和上游请求身份分开处理。",
+      "sections": [
+        {
+          "title": "会话写入权限",
+          "explanation": "所有请求都要先通过聊天使用权限检查。若正文中带有非空的 `conversation_id`，还必须拥有会话写入权限，否则直接返回 403。",
+          "lineRange": [
+            28,
+            55
+          ],
+          "tourOrder": 7
+        },
+        {
+          "title": "转发身份与错误",
+          "explanation": "网关用已认证账号构造内部身份头，有可用的 SSO 令牌时一并传给后端。连接失败返回 502，而后端已返回的错误会尽量保留状态码和正文，便于界面识别会话忙碌等情况。",
+          "lineRange": [
+            57,
+            108
+          ],
+          "tourOrder": 7
+        },
+        {
+          "title": "事件流的两个读者",
+          "explanation": "响应头声明 SSE 并请求代理禁用缓冲。调用 `tee()` 后，一支立即传给浏览器，另一支交由 `after` 持续读取，使上游消费与浏览器连接解耦。",
+          "lineRange": [
+            110,
+            126
+          ],
+          "tourOrder": 7
+        }
+      ]
+    },
+    "auto_ontology/retrieval/text_to_sql/react/catalog.py": {
+      "overview": "ReAct 代理用 retrieve 将自然语言问题转换为可供下一步推理的目录证据。阅读时可以从函数末尾逆向追踪，看看哪些候选真正进入了模型可见的上下文。",
+      "sections": [
+        {
+          "title": "补齐物理对象",
+          "explanation": "语义检索按对象种类控制候选数。外键列可能没有列属性，只有键的关联表也可能没有术语，所以检索器还会查找语义层尚未覆盖的物理对象。",
+          "lineRange": [
+            191,
+            238
+          ],
+          "tourOrder": 8
+        },
+        {
+          "title": "保留精确名称",
+          "explanation": "完整问题之外，检索器会单独查找引号中的名称和看起来像标识符的词。物理名称的搜索限定在目标数据库内，再按查询顺序合并去重，减少同名表的干扰。",
+          "lineRange": [
+            275,
+            353
+          ],
+          "tourOrder": 8
+        },
+        {
+          "title": "寻找跨表路径",
+          "explanation": "候选表与本轮或此前可见的表组成无序对，避免正反方向重复查找。之前因长度限制而未展示的路径可以重试，尚未尝试过的表对优先。",
+          "lineRange": [
+            837,
+            868
+          ],
+          "tourOrder": 8
+        },
+        {
+          "title": "跟踪实际展示的证据",
+          "explanation": "已认证的计算定义排在新表之前，以降低长表结构挤掉业务口径的风险。结果裁剪后，只有完整呈现的表才进入 `seen_tables`。这让后续检索有机会再次展开先前只出现过摘要的表。",
+          "lineRange": [
+            960,
+            1106
+          ],
+          "tourOrder": 8
+        }
+      ]
+    },
+    "mcp/auto_ontology_mcp/server.py": {
+      "overview": "独立 MCP 服务将选定的 OpenAPI 操作装配成只读工具，并为聊天与就绪检查额外注册实现。各工具共用一个 HTTP 客户端，每次请求仍分别确定调用者。",
+      "sections": [
+        {
+          "title": "客户端引导",
+          "explanation": "初始化说明建议先查术语，必要时评估问题覆盖度，再调用 `ask_question`。部署就绪检查关注是否具备回答问题的基础条件，不能代替对具体问题的判断。",
+          "lineRange": [
+            44,
+            84
+          ],
+          "tourOrder": 10
+        },
+        {
+          "title": "核对工具与规范",
+          "explanation": "加载器检查 JSON、路径集合和预选操作，防止规范变化后静默丢失工具。图标属于展示信息，读取失败只会记录警告。",
+          "lineRange": [
+            87,
+            128
+          ],
+          "tourOrder": 10
+        },
+        {
+          "title": "逐请求传递身份",
+          "explanation": "共享客户端借助 `CallerAuth` 在发送请求时解析当前访问令牌。它会先删除已有的 API Key 和授权头，再写入唯一的 Bearer 身份，避免上游按另一套凭据识别调用者。",
+          "lineRange": [
+            131,
+            184
+          ],
+          "tourOrder": 10
+        },
+        {
+          "title": "装配工具集",
+          "explanation": "FastMCP 根据路由映射、操作名称和说明构建工具，然后单独注册聊天与就绪检查。构建函数同时返回 HTTP 客户端，便于外层在流式请求结束后管理连接生命周期。",
+          "lineRange": [
+            187,
+            221
+          ],
+          "tourOrder": 10
+        }
+      ]
+    },
+    "auto_ontology/server/__main__.py": {
+      "overview": "这个模块把各业务路由组装成 FastAPI 应用，并提供直接启动服务器的入口。读完后再对照 Compose，就能区分构造应用、准备运行资源和监听端口这三个时刻。",
+      "sections": [
+        {
+          "title": "管理运行资源",
+          "lineRange": [
+            55,
+            74
+          ],
+          "explanation": "启动时先确认数据库模式符合当前版本，再预热聊天工作进程，让第一条问题少等一次启动。异步上下文管理器用 `yield` 划分运行前后，退出时在 `finally` 中关闭进程池和存储。",
+          "tourOrder": 2
+        },
+        {
+          "title": "装配业务接口",
+          "lineRange": [
+            77,
+            122
+          ],
+          "explanation": "`create_app` 配置跨域访问，并将聊天、数据源、术语和语义编译等路由挂在 `/api` 下。数据库检查留给运行阶段，因此生成 OpenAPI 的工具可以离线构造应用并读取接口定义。",
+          "tourOrder": 2
+        },
+        {
+          "title": "启动后端进程",
+          "lineRange": [
+            125,
+            139
+          ],
+          "explanation": "以 Python 模块运行时，`main` 记录应用版本并把构造好的应用交给 Uvicorn。这里监听 3001 端口，可据此沿服务配置查找网关的转发目标。",
+          "tourOrder": 2
+        }
+      ]
+    },
+    "auto_ontology/dal/schema.py": {
+      "overview": "SQLAlchemy Core 的表定义把物理目录、语义属性和审核证据放在同一关系模型中。沿着净收入示例，先定位金额列，再找业务术语、计算表达式及其评审记录。",
+      "sections": [
+        {
+          "title": "定位物理字段",
+          "lineRange": [
+            181,
+            290
+          ],
+          "explanation": "从数据库、模式、表依次向下追踪外键，即可确定字段属于哪个数据源。注意 `sample_values` 和 `distinct_values` 的区别，前者记录常见样值，后者保存疑似键列有序范围中的去重样本，用于比较跨列取值。",
+          "tourOrder": 4
+        },
+        {
+          "title": "连接术语与属性",
+          "lineRange": [
+            894,
+            1044
+          ],
+          "explanation": "术语的名称和描述各有一个认证标记，`generation_status` 还区分模型产物与失败后的占位定义。通过 `table__term` 找到对应表，再看列属性如何保存来源列。一个听起来合理的术语名称本身无法证明该定义已通过审核。",
+          "tourOrder": 4
+        },
+        {
+          "title": "保留计算与审核依据",
+          "lineRange": [
+            1045,
+            1271
+          ],
+          "explanation": "列属性的审核绑定保存当时的列名、类型和数据库信息。SQL 属性则可保存计算表达式，例如按业务约定扣除退款。审核快照避免依赖会随源列删除而消失的目录外键，后续才能对照旧记录发现变化。",
+          "tourOrder": 4
+        },
+        {
+          "title": "限制连接方向",
+          "lineRange": [
+            1980,
+            2009
+          ],
+          "explanation": "`join_path_edge` 用多个查询拼出可遍历的路径，其中表与列可以双向往返，语义外键只允许从列指向属性。这能避免沿同一个客户属性反向跳转，把两张表中各自引用客户的列误当成直接连接依据。",
+          "tourOrder": 4
+        }
+      ]
+    },
+    "frontend/components/termsPage/TermsView.tsx": {
+      "overview": "术语页面把列表检索、定义详情和认证操作放在一起。核对净收入口径时，可以先找到术语，再分别检查来源字段和派生 SQL 的审核状态。",
+      "sections": [
+        {
+          "title": "防止搜索结果串页",
+          "lineRange": [
+            223,
+            399
+          ],
+          "explanation": "页面把搜索词、筛选、排序和每页数量组合成列表标识，条件变化时从第一页开始。请求返回后还要对照当前视图和页码，只有匹配时才更新各项角标，避免较慢的旧请求覆盖当前计数。",
+          "tourOrder": 6
+        },
+        {
+          "title": "分别保存认证状态",
+          "lineRange": [
+            796,
+            868
+          ],
+          "explanation": "名称和描述各有独立的术语认证字段，而列属性和 SQL 属性各自只接收一个 `certified` 值。下拉框变化立即提交，文本编辑仍有单独的保存流程。请求成功后页面根据服务端返回更新关联状态。",
+          "tourOrder": 6
+        },
+        {
+          "title": "并行加载详情",
+          "lineRange": [
+            1237,
+            1295
+          ],
+          "explanation": "`Promise.all` 一次发起术语、两类属性、标签和所有者目录的请求。即使通过链接直接进入详情，页面也能使用单独请求到的术语填充标题，无须先翻到它所在的列表页。",
+          "tourOrder": 6
+        },
+        {
+          "title": "辨别编辑权限",
+          "lineRange": [
+            1550,
+            1590
+          ],
+          "explanation": "术语编辑会考虑当前账号和对象所有者，属性操作则读取账号的目录编辑权限。SQL 属性展示所属术语的所有者，读到这个名称时还要检查按钮实际使用的权限条件。",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "auto_ontology/server/chat/router.py": {
+      "overview": "聊天路由协调工作进程、会话身份和 SSE 事件流。把一次执行与观察它的 HTTP 连接分开，页面刷新后就有机会重新获取正在运行的进度。",
+      "sections": [
+        {
+          "title": "占用会话执行槽",
+          "lineRange": [
+            199,
+            273
+          ],
+          "explanation": "`_Slot` 保存工作进程、缓冲区和取消标记。相同用户和会话共用一个键，已有活跃客户端时再次提交会得到 409；无状态请求各自使用独立键。",
+          "tourOrder": 7
+        },
+        {
+          "title": "转发并记录事件",
+          "lineRange": [
+            389,
+            484
+          ],
+          "explanation": "后台线程持续读取工作进程，向缓冲区追加事件。即使最终答复没有 SQL，仍可用 `last_sql` 记录最近一次已展示的尝试。图表生成或持久化失败会单独记录，避免中断其余事件。",
+          "tourOrder": 7
+        },
+        {
+          "title": "准备一次提问",
+          "lineRange": [
+            550,
+            685
+          ],
+          "explanation": "入口先检查语义层是否已构建，再解析目标库和网关转发的身份。带会话标识的请求需要有效用户，并在提交前读取历史轮次。无状态路径跳过会话历史，若已知用户仍可记录分析信息。",
+          "tourOrder": 7
+        },
+        {
+          "title": "重连与取消",
+          "lineRange": [
+            691,
+            752
+          ],
+          "explanation": "`chat_watch` 以观察者身份重放缓冲区并跟随新事件，没有运行中的任务时立即结束。`chat_cancel` 才会设置取消标记并释放执行槽，这样用户可以在同一会话继续提问。",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "auto_ontology/retrieval/text_to_sql/react/run_sql.py": {
+      "overview": "ReAct 代理通过这里试运行模型生成的 SQL。沿着执行路径，可以区分哪些问题会在访问数据库前阻止查询，以及哪些聚合风险会随结果一并反馈。",
+      "sections": [
+        {
+          "title": "核对表名和列名",
+          "lineRange": [
+            184,
+            237
+          ],
+          "explanation": "检查器把表别名映射到目录字段，带限定符的列按指定表核验。未限定列可能来自子查询或公共表表达式，证据不足时会避免报错，以免让模型修改本来正确的查询。",
+          "tourOrder": 9
+        },
+        {
+          "title": "限定单条只读语句",
+          "lineRange": [
+            239,
+            292
+          ],
+          "explanation": "SQLGlot 先按连接器方言解析语句，再检查是否恰好得到一条查询。代码还会寻找带有副作用的操作或函数，只有通过检查后才继续核对名称。",
+          "tourOrder": 9
+        },
+        {
+          "title": "核对本轮可用范围",
+          "lineRange": [
+            382,
+            426
+          ],
+          "explanation": "`check_query` 检查是否引用了绑定范围外的目录、失效的审核 SQL 或本轮尚未展示的表。相邻的 `join_fanouts` 为连接重复风险提供独立检测入口，便于追踪两类检查的调用时机。",
+          "tourOrder": 9
+        },
+        {
+          "title": "执行并保留风险提示",
+          "lineRange": [
+            501,
+            575
+          ],
+          "explanation": "查询通过检查后才消耗一次执行额度，并把数据库返回的数据框记入回合状态。若订单连接多条退款导致金额重复，连接检查可以在结果旁提示风险。截短展示文本时会为提示预留空间，启用 `grep` 后还会保存可搜索的结果页。",
+          "tourOrder": 9
+        }
+      ]
+    },
+    "mcp/auto_ontology_mcp/chat.py": {
+      "overview": "这个模块把网关的流式聊天接口封装为 MCP 工具 `ask_question`。客户端能收到进度，并在结束时拿到业务答复、SQL 和可供复核的结果行。",
+      "sections": [
+        {
+          "title": "规范返回行",
+          "lineRange": [
+            40,
+            103
+          ],
+          "explanation": "读取 `sql_response_from_db` 时要兼容记录列表和包在单元素列表里的 JSON 字符串。返回给工具的行最多有 100 条，`row_count` 与 `truncated` 让调用方知道解析到了多少行、展示是否截断。",
+          "tourOrder": 10
+        },
+        {
+          "title": "识别事件与错误",
+          "lineRange": [
+            105,
+            147
+          ],
+          "explanation": "事件解码器跳过心跳、空行和结束标记，格式错误的进度消息也不会直接终止读取。HTTP 状态检查会单独解释凭据问题和 409 冲突，并保留后端提供的具体原因。",
+          "tourOrder": 10
+        },
+        {
+          "title": "把问题交给网关",
+          "lineRange": [
+            149,
+            207
+          ],
+          "explanation": "工具接受自然语言问题、可选会话标识和补充证据，向 `/api/chat/completions` 发起流式请求。工具没有公开用于基准测试的目标库选项，数据库由当前部署选择。",
+          "tourOrder": 10
+        },
+        {
+          "title": "从流中提取答案",
+          "lineRange": [
+            208,
+            249
+          ],
+          "explanation": "每个步骤事件都会上报进度，因为执行路径随问题变化，所以只报告已收到的步数。结果事件转换为结构化答复；如果流结束时依然没有结果，工具会报告可能的取消或无法作答，避免把中断理解为查询返回空集。",
+          "tourOrder": 10
+        }
+      ]
+    },
+    ".coderabbit.yaml": {
+      "sections": [],
+      "overview": "设置自动代码审查的范围和规则。"
+    },
+    ".cursor/rules/frontend-formatting.md": {
+      "sections": [],
+      "overview": "规定前端源码和文档修改后需执行的 Prettier 格式化流程。"
+    },
+    ".dockerignore": {
+      "sections": [],
+      "overview": "排除后端镜像构建不需要的文件。"
+    },
+    ".env.example": {
+      "sections": [],
+      "overview": "列出服务启动所需的环境变量及示例配置。"
+    },
+    ".github/CODEOWNERS": {
+      "sections": [],
+      "overview": "声明仓库代码所有者，用于自动请求拉取请求评审。"
+    },
+    ".github/ISSUE_TEMPLATE/integration.yml": {
+      "sections": [],
+      "overview": "收集平台、应用或存储集成需求，并提示提交者避免披露敏感信息。"
+    },
+    ".github/actions/determine-release-version/action.yml": {
+      "sections": [],
+      "overview": "从显式参数或发布分支名确定发布版本。"
+    },
+    ".github/actions/docker-login-ngc/action.yml": {
+      "sections": [],
+      "overview": "封装面向 NVIDIA NGC 镜像仓库的 Docker 登录操作。"
+    },
+    ".github/actions/setup-docker-buildx/action.yml": {
+      "sections": [],
+      "overview": "配置 Docker Buildx，可选启用 QEMU 支持多平台构建。"
+    },
+    ".github/workflows/ci-client.yml": {
+      "sections": [],
+      "overview": "运行 Prettier、ESLint 与 Next.js 构建，验证前端镜像可成功构建。"
+    },
+    ".github/workflows/ci-mcp.yml": {
+      "sections": [],
+      "overview": "执行 MCP 包的代码风格检查和测试，验证 wheel 可以独立安装与运行。"
+    },
+    ".github/workflows/ci-openapi.yml": {
+      "sections": [],
+      "overview": "检查生成的 OpenAPI 文件是否与接口定义同步。"
+    },
+    ".github/workflows/ci-python.yml": {
+      "sections": [],
+      "overview": "运行 Ruff、后端镜像构建与带 PostgreSQL 测试库的 pytest，检查模式漂移和意外跳过的用例。"
+    },
+    ".github/workflows/dco.yaml": {
+      "sections": [],
+      "overview": "核验贡献提交的开发者签署记录。"
+    },
+    ".github/workflows/publish-api-docs.yml": {
+      "sections": [],
+      "overview": "使用 Redoc 构建 API 文档并部署到 GitHub Pages。"
+    },
+    ".github/workflows/release-all.yml": {
+      "sections": [],
+      "overview": "协调发行版 Docker 镜像和 Helm Chart 的发布工作流。"
+    },
+    ".github/workflows/release-docker.yml": {
+      "sections": [],
+      "overview": "构建并发布发行版容器镜像。"
+    },
+    ".github/workflows/release-helm.yml": {
+      "sections": [],
+      "overview": "打包并发布 Helm Chart。"
+    },
+    ".github/workflows/request-nvskills-ci.yml": {
+      "sections": [],
+      "overview": "为技能目录的变更请求 NVSkills 校验。"
+    },
+    ".github/workflows/staging-publish-chart.yml": {
+      "sections": [],
+      "overview": "发布预发布环境的 Helm Chart。"
+    },
+    ".github/workflows/staging-publish-frontend.yml": {
+      "sections": [],
+      "overview": "构建并发布预发布环境的前端镜像。"
+    },
+    ".github/workflows/staging-publish-image.yml": {
+      "sections": [],
+      "overview": "构建并发布预发布环境的后端镜像。"
+    },
+    ".github/workflows/staging-publish-mcp.yml": {
+      "sections": [],
+      "overview": "构建并发布预发布环境的 MCP 镜像。"
+    },
+    ".python-version": {
+      "sections": [],
+      "overview": "将本地 Python 解释器版本指定为 3.12。"
+    },
+    "AGENTS.md": {
+      "sections": [],
+      "overview": "为安装、治理和查询任务选择对应技能及权威接口来源。"
+    },
+    "CLAUDE.md": {
+      "sections": [],
+      "overview": "记录维护者使用的构建、测试、后端开发和提交约定。"
+    },
+    "CODE_OF_CONDUCT.md": {
+      "sections": [],
+      "overview": "约定社区交流规范和违规处理流程。"
+    },
+    "CONTAINER_THIRD_PARTY_NOTICES.md": {
+      "sections": [],
+      "overview": "列出容器镜像所含第三方软件的许可声明。"
+    },
+    "CONTRIBUTING.md": {
+      "sections": [],
+      "overview": "说明贡献代码、验证变更和提交评审的流程。"
+    },
+    "DEPLOYMENT.md": {
+      "sections": [],
+      "overview": "说明用 Helm 安装和配置各服务及数据库的步骤。"
+    },
+    "Dockerfile": {
+      "sections": [],
+      "overview": "分阶段安装 Python 依赖并构建后端运行镜像。"
+    },
+    "Makefile": {
+      "sections": [],
+      "overview": "定义前后端镜像的构建与多架构发布，以及数据库迁移和模式检查命令。"
+    },
+    "OPEN_SOURCE_NOTICE": {
+      "sections": [],
+      "overview": "提供发行包所含开源代码的存档地址和联系渠道。"
+    },
+    "OPEN_SOURCE_NOTICE.license": {
+      "sections": [],
+      "overview": "声明开源告知文件的版权与 Apache 2.0 许可。"
+    },
+    "SECURITY.md": {
+      "sections": [],
+      "overview": "说明安全问题的报告渠道和处理流程。"
+    },
+    "THIRD_PARTY_NOTICES.md": {
+      "sections": [],
+      "overview": "汇总项目第三方依赖的许可证和归属信息。"
+    },
+    "alembic.ini": {
+      "sections": [],
+      "overview": "配置 Alembic 迁移脚本路径与日志输出。"
+    },
+    "alembic/README": {
+      "sections": [],
+      "overview": "说明 Alembic 采用通用单数据库配置。"
+    },
+    "alembic/env.py": {
+      "sections": [],
+      "overview": "配置 Alembic 在线及离线迁移环境，限定目录和语义层管理的数据库对象。"
+    },
+    "alembic/script.py.mako": {
+      "sections": [],
+      "overview": "为新迁移脚本生成版本标识、依赖和升级降级函数骨架。"
+    },
+    "alembic/versions/11f763710fd3_add_the_conversation_upload_build_claim_.py": {
+      "sections": [],
+      "overview": "为对话上传任务增加构图领取时间。"
+    },
+    "alembic/versions/29ae19060929_track_reviewed_sql_attribute_bindings.py": {
+      "sections": [],
+      "overview": "记录已审核 SQL 属性与来源对象的绑定，支持更新后检测漂移。"
+    },
+    "alembic/versions/311a13241714_merge_column_review_and_conversation_.py": {
+      "sections": [],
+      "overview": "合并列复核和对话上传两条迁移分支。"
+    },
+    "alembic/versions/41affc225f46_add_zone_owner_and_members.py": {
+      "sections": [],
+      "overview": "为访问区域增加所有者和成员关系。"
+    },
+    "alembic/versions/41e7d8f64e0c_add_analysis_audit_columns_and_schema_tags.py": {
+      "sections": [],
+      "overview": "补充分析对象审计列并允许为数据库模式添加标签。"
+    },
+    "alembic/versions/47ffb7499dfa_trigram_index_on_tag_name_for_global_.py": {
+      "sections": [],
+      "overview": "为标签名称建立三元组索引以支持全局搜索。"
+    },
+    "alembic/versions/56fca9b01e20_add_semantic_fk_evidence.py": {
+      "sections": [],
+      "overview": "为语义外键增加推断证据字段。"
+    },
+    "alembic/versions/5b1e8c3d9a47_add_catalog_column_is_not_useful.py": {
+      "sections": [],
+      "overview": "为目录列增加是否无用的标记。"
+    },
+    "alembic/versions/6347ede6dac1_add_pii_processed_to_catalog_columns.py": {
+      "sections": [],
+      "overview": "为目录列记录 PII 检测是否已处理。"
+    },
+    "alembic/versions/6d6520ce3847_track_reviewed_column_attribute_bindings.py": {
+      "sections": [],
+      "overview": "保存经过复核的列属性绑定，供目录刷新时检查变化。"
+    },
+    "alembic/versions/7a48e4e4fdf6_add_the_conversation_upload_build_.py": {
+      "sections": [],
+      "overview": "为上传对话的构图任务增加心跳记录。"
+    },
+    "alembic/versions/7d864cacef9c_add_term_families.py": {
+      "sections": [],
+      "overview": "新增术语家族存储结构。"
+    },
+    "alembic/versions/84dd4f50dbba_add_catalog_column_distinct_ratio.py": {
+      "sections": [],
+      "overview": "为目录列增加不同值占比字段。"
+    },
+    "alembic/versions/8d94b61ac2f0_merge_term_generation_and_conversation_.py": {
+      "sections": [],
+      "overview": "合并术语生成状态与对话两条迁移分支。"
+    },
+    "alembic/versions/93ba8e1ed7a0_merge_catalog_schema_created_and_.py": {
+      "sections": [],
+      "overview": "合并模式创建时间和无用列标记两条迁移分支。"
+    },
+    "alembic/versions/99d4d343dd0b_add_semantic_fk_join_path_default.py": {
+      "sections": [],
+      "overview": "为语义外键新增默认连接路径标记。"
+    },
+    "alembic/versions/a1c7e3f20b94_add_the_conversation_table.py": {
+      "sections": [],
+      "overview": "创建用于持久化对话的 conversation 表。"
+    },
+    "alembic/versions/a7c1e93b4d28_add_catalog_schema_created.py": {
+      "sections": [],
+      "overview": "为目录模式添加创建时间字段。"
+    },
+    "alembic/versions/a7c3e9f1d204_add_term_generation_status.py": {
+      "sections": [],
+      "overview": "为术语记录增加生成状态。"
+    },
+    "alembic/versions/a9e4c7d2b815_merge_description_sources_and_column_review.py": {
+      "sections": [],
+      "overview": "合并描述来源与列复核两条迁移分支。"
+    },
+    "alembic/versions/b3aed65e49b7_add_pii_processed_to_attributes.py": {
+      "sections": [],
+      "overview": "为属性增加 PII 检测处理状态。"
+    },
+    "alembic/versions/b5ca55d25e55_add_the_conversation_upload_table.py": {
+      "sections": [],
+      "overview": "创建 conversation_upload 表以记录上传转录。"
+    },
+    "alembic/versions/c4f1a9d27b63_add_the_conversation_graph_tables.py": {
+      "sections": [],
+      "overview": "为对话图谱创建节点和关系表。"
+    },
+    "alembic/versions/c778a7d94c20_create_the_auto_ontology_schema.py": {
+      "sections": [],
+      "overview": "建立 Auto Ontology 的初始数据库结构。"
+    },
+    "alembic/versions/caee572fa81c_add_catalog_column_distinct_values.py": {
+      "sections": [],
+      "overview": "为目录列增加去重值记录。"
+    },
+    "alembic/versions/d2b6f4a81e05_widen_conversation_node_kinds.py": {
+      "sections": [],
+      "overview": "扩展对话节点类型约束，允许 target 和 proposed。"
+    },
+    "alembic/versions/e4850fd803d6_add_user_groups.py": {
+      "sections": [],
+      "overview": "建立用户群组及成员关联结构。"
+    },
+    "alembic/versions/e7a3d5c19f42_add_the_request_conversation_node_kind.py": {
+      "sections": [],
+      "overview": "为对话图节点增加 request 类型。"
+    },
+    "alembic/versions/f3a91c0e5b27_add_owner_id.py": {
+      "sections": [],
+      "overview": "补充所有者标识及词汇表编辑时间。"
+    },
+    "alembic/versions/f3d8b2c61a47_add_conversation_node_description_sources.py": {
+      "sections": [],
+      "overview": "为对话节点保存描述来源。"
+    },
+    "auto_ontology/__init__.py": {
+      "sections": [],
+      "overview": "标识 Auto Ontology 后端 Python 包的根命名空间。"
+    },
+    "auto_ontology/catalog/__init__.py": {
+      "sections": [],
+      "overview": "提供目录层公共入口并延迟加载采集函数，避免仅使用常量时引入重依赖。"
+    },
+    "auto_ontology/catalog/constants.py": {
+      "sections": [],
+      "overview": "统一目录图的节点标签、表类型、关系名与属性键。"
+    },
+    "auto_ontology/catalog/diff.py": {
+      "sections": [],
+      "overview": "比较已有模式和新采集结果，汇总新增列、变更属性等差异。"
+    },
+    "auto_ontology/catalog/extract.py": {
+      "sections": [],
+      "overview": "从连接器抽取关系与列元数据，校验字段覆盖完整后整理为目录写入数据。"
+    },
+    "auto_ontology/catalog/model/__init__.py": {
+      "sections": [],
+      "overview": "导出独立于存储实现的目录节点、查询和模式对象。"
+    },
+    "auto_ontology/catalog/model/node.py": {
+      "sections": [],
+      "overview": "定义目录节点值及其 JSON 编码方式。"
+    },
+    "auto_ontology/catalog/model/query.py": {
+      "sections": [],
+      "overview": "表示已解析的 SQL 查询及其引用的目录节点。"
+    },
+    "auto_ontology/catalog/model/schema.py": {
+      "sections": [],
+      "overview": "聚合单个数据库模式中的表、列和关联边。"
+    },
+    "auto_ontology/catalog/normalize.py": {
+      "sections": [],
+      "overview": "将各连接器返回的表列数据帧规范为统一字段，并严格转换可空标记。"
+    },
+    "auto_ontology/catalog/parsers/__init__.py": {
+      "sections": [],
+      "overview": "组织 SQL 结构提取、列解析和模式数据帧解析器。"
+    },
+    "auto_ontology/catalog/parsers/query_comparator.py": {
+      "sections": [],
+      "overview": "规范化 SQL 并比较两条查询的结构等价性。"
+    },
+    "auto_ontology/catalog/parsers/schemas_parser.py": {
+      "sections": [],
+      "overview": "将表和列的数据帧解析为按模式组织的目录对象。"
+    },
+    "auto_ontology/catalog/parsers/sqlglot_extractor.py": {
+      "sections": [],
+      "overview": "借助 sqlglot 提取表、列、连接及联合查询配对，处理作用域和别名。"
+    },
+    "auto_ontology/catalog/parsers/unresolved_columns.py": {
+      "sections": [],
+      "overview": "结合目录与 SQL 作用域识别未解析列，处理输出别名和伪列等例外。"
+    },
+    "auto_ontology/catalog/query_stats.py": {
+      "sections": [],
+      "overview": "统计已存 SQL 的使用信息并选择候选查询标识。"
+    },
+    "auto_ontology/catalog/services/__init__.py": {
+      "sections": [],
+      "overview": "为目录存储层提供独立于存储实现的写入编排入口。"
+    },
+    "auto_ontology/catalog/services/schema.py": {
+      "sections": [],
+      "overview": "将单表或整个模式的目录节点和关联边写入存储。"
+    },
+    "auto_ontology/catalog/sql_parse.py": {
+      "sections": [],
+      "overview": "依据目录解析单条或批量 SQL，合并重复查询后持久化引用关系。"
+    },
+    "auto_ontology/catalog/store/__init__.py": {
+      "sections": [],
+      "overview": "界定目录持久化模块，隔离图词汇与关系型存储实现。"
+    },
+    "auto_ontology/catalog/store/db.py": {
+      "sections": [],
+      "overview": "处理数据库级增量差异，批量更新属性、关联模式和清除失效目录对象。"
+    },
+    "auto_ontology/catalog/store/indexes.py": {
+      "sections": [],
+      "overview": "保留旧索引创建入口供调用方兼容，索引由 Alembic 管理。"
+    },
+    "auto_ontology/catalog/store/queries.py": {
+      "sections": [],
+      "overview": "持久化解析后的查询及其引用边，维护相关对象的次数和时间戳。"
+    },
+    "auto_ontology/catalog/store/registry.py": {
+      "sections": [],
+      "overview": "将目录实体标签和关联类型映射为关系表、字段及投影约束。"
+    },
+    "auto_ontology/catalog/store/rows.py": {
+      "sections": [],
+      "overview": "根据自然键解析既有标识，并按冲突目标插入或更新目录行。"
+    },
+    "auto_ontology/catalog/store/schemas.py": {
+      "sections": [],
+      "overview": "读取和重建模式聚合，管理表列标识、待写行与模式关系。"
+    },
+    "auto_ontology/catalog/store/tests/__init__.py": {
+      "sections": [],
+      "overview": "将目录行和关系持久化测试组织为独立测试包。"
+    },
+    "auto_ontology/catalog/store/tests/test_primary_keys.py": {
+      "sections": [],
+      "overview": "验证复合主键始终按声明顺序存储，独立于输入行顺序。"
+    },
+    "auto_ontology/catalog/store/tests/test_review_regressions.py": {
+      "sections": [],
+      "overview": "回归验证 PostgreSQL 迁移后的冲突更新保留主键、连接记录保留引用。"
+    },
+    "auto_ontology/catalog/store/tests/test_rows_and_links.py": {
+      "sections": [],
+      "overview": "验证通用节点及关系写入的幂等性、标识稳定性和外部引用保留。"
+    },
+    "auto_ontology/catalog/table_filter.py": {
+      "sections": [],
+      "overview": "编译表名允许和拒绝正则，在目录抽取时过滤对应的关系与字段。"
+    },
+    "auto_ontology/catalog/tests/catalog_inspector.py": {
+      "sections": [],
+      "overview": "为测试提供目录回读、实体计数、外键核对与清理操作。"
+    },
+    "auto_ontology/catalog/tests/test_extract.py": {
+      "sections": [],
+      "overview": "验证目录为空、关系标识为空值或关系缺少列信息时的处理。"
+    },
+    "auto_ontology/catalog/tests/test_incremental_ingest.py": {
+      "sections": [],
+      "overview": "验证源库无变化时采集幂等，并核对表列新增、变更和删除后的目录。"
+    },
+    "auto_ontology/catalog/tests/test_ingest.py": {
+      "sections": [],
+      "overview": "检查采集入口在无连接器、抽取为空或写入无模式时的返回约定。"
+    },
+    "auto_ontology/catalog/tests/test_normalize_nullable.py": {
+      "sections": [],
+      "overview": "验证各种驱动返回的可空标记能正确转换，遇到未知值明确报错。"
+    },
+    "auto_ontology/catalog/tests/test_reviewed_column_drift.py": {
+      "sections": [],
+      "overview": "验证已认证列属性在目录刷新、列类型变化时的复核状态。"
+    },
+    "auto_ontology/catalog/tests/test_reviewed_sql_drift.py": {
+      "sections": [],
+      "overview": "贯通源连接、目录、向量、导出和 ReAct，防止源类型变化后静默复用已失效的 SQL。"
+    },
+    "auto_ontology/catalog/tests/test_sqlglot_extractor.py": {
+      "sections": [],
+      "overview": "验证 SQLGlot 在星号聚合、常量投影和列引用下仍能识别来源表。"
+    },
+    "auto_ontology/catalog/tests/test_table_filter.py": {
+      "sections": [],
+      "overview": "测试表名正则匹配、拒绝优先级及无效表达式的处理。"
+    },
+    "auto_ontology/catalog/tests/test_unresolved_columns.py": {
+      "sections": [],
+      "overview": "检验缺失列判定，区分目录可证实的错误与方言允许的别名引用。"
+    },
+    "auto_ontology/catalog/write.py": {
+      "sections": [],
+      "overview": "比对抽取结果与现有目录，更新库表、字段及主外键。"
+    },
+    "auto_ontology/connectors/__init__.py": {
+      "sections": [],
+      "overview": "集中导出 SQL 连接器基类、具体数据库实现与注册表操作。"
+    },
+    "auto_ontology/connectors/base.py": {
+      "sections": [],
+      "overview": "规定 SQL 数据库连接、元数据抽取和查询执行契约，统一语句超时异常。"
+    },
+    "auto_ontology/connectors/bigquery.py": {
+      "sections": [],
+      "overview": "适配 BigQuery 凭据与元数据查询，识别分片表并控制查询计费字节。"
+    },
+    "auto_ontology/connectors/clickhouse.py": {
+      "sections": [],
+      "overview": "解析 ClickHouse 连接参数和嵌套列类型，处理查询超时与驱动错误。"
+    },
+    "auto_ontology/connectors/connection_string_factory.py": {
+      "sections": [],
+      "overview": "校验结构化连接配置并按目标数据库编码为连接字符串。"
+    },
+    "auto_ontology/connectors/databricks.py": {
+      "sections": [],
+      "overview": "连接 Databricks，处理限定标识符、目录访问权限及语句超时。"
+    },
+    "auto_ontology/connectors/databricks_oauth.py": {
+      "sections": [],
+      "overview": "用调用者的 SSO 令牌换取 Databricks OAuth 访问令牌并缓存至过期。"
+    },
+    "auto_ontology/connectors/db_errors.py": {
+      "sections": [],
+      "overview": "剔除驱动错误中回显的查询片段，区分会话丢失与基础设施故障。"
+    },
+    "auto_ontology/connectors/duckdb.py": {
+      "sections": [],
+      "overview": "在当前进程中使用 DuckDB 执行 SQL 并读取数据库结构。"
+    },
+    "auto_ontology/connectors/fabric.py": {
+      "sections": [],
+      "overview": "通过 ODBC 访问 Microsoft Fabric，解析令牌与方言并施加只读约束。"
+    },
+    "auto_ontology/connectors/heavydb.py": {
+      "sections": [],
+      "overview": "适配 HeavyDB 连接超时、结果读取及模式限定符转换。"
+    },
+    "auto_ontology/connectors/kyuubi.py": {
+      "sections": [],
+      "overview": "通过 Kyuubi 执行查询，处理传输异常、查询超时及 JKS 证书转换。"
+    },
+    "auto_ontology/connectors/mysql.py": {
+      "sections": [],
+      "overview": "解析 MySQL 连接字符串，提供数据库结构读取及 SQL 执行接口。"
+    },
+    "auto_ontology/connectors/oracle.py": {
+      "sections": [],
+      "overview": "配置 Oracle TLS 连接与类型转换，检查连接健康并识别驱动错误码。"
+    },
+    "auto_ontology/connectors/postgres.py": {
+      "sections": [],
+      "overview": "适配 PostgreSQL 元数据读取和查询结果到数据框的转换。"
+    },
+    "auto_ontology/connectors/registry.py": {
+      "sections": [],
+      "overview": "从连接配置选择并缓存数据库驱动，解析模式与表过滤规则并脱敏连接串。"
+    },
+    "auto_ontology/connectors/snowflake.py": {
+      "sections": [],
+      "overview": "解析 Snowflake 私钥和连接参数，按方言引用标识符并访问表数据。"
+    },
+    "auto_ontology/connectors/sqlite.py": {
+      "sections": [],
+      "overview": "解析 SQLite 文件路径并处理标识符的引用与大小写匹配。"
+    },
+    "auto_ontology/connectors/tests/test_base.py": {
+      "sections": [],
+      "overview": "测试连接器抽象方法是否完整，以及上下文退出时能否正确释放连接。"
+    },
+    "auto_ontology/connectors/tests/test_bigquery.py": {
+      "sections": [],
+      "overview": "使用模拟客户端验证 BigQuery 注册、凭据读取、表结构查询和分片识别。"
+    },
+    "auto_ontology/connectors/tests/test_clickhouse.py": {
+      "sections": [],
+      "overview": "用模拟服务测试 ClickHouse 连接串、默认端口、认证和查询行为。"
+    },
+    "auto_ontology/connectors/tests/test_connection_string_factory.py": {
+      "sections": [],
+      "overview": "检查连接工厂对密码、私钥编码及结构化参数的处理。"
+    },
+    "auto_ontology/connectors/tests/test_databricks.py": {
+      "sections": [],
+      "overview": "验证 Databricks 连接参数可往返解析，元数据抽取遵守模式范围。"
+    },
+    "auto_ontology/connectors/tests/test_databricks_oauth.py": {
+      "sections": [],
+      "overview": "测试 Databricks 联合登录换取令牌、按调用者缓存及过期刷新。"
+    },
+    "auto_ontology/connectors/tests/test_db_errors.py": {
+      "sections": [],
+      "overview": "区分会话断开、网络故障和可以改写 SQL 修复的驱动错误。"
+    },
+    "auto_ontology/connectors/tests/test_fabric.py": {
+      "sections": [],
+      "overview": "模拟 pyodbc 驱动检验 Fabric 连接参数、执行与错误处理。"
+    },
+    "auto_ontology/connectors/tests/test_kyuubi.py": {
+      "sections": [],
+      "overview": "验证 Kyuubi 注册、默认端口及带保留字符的凭据解析。"
+    },
+    "auto_ontology/connectors/tests/test_mysql.py": {
+      "sections": [],
+      "overview": "测试 MySQL 连接串构造、驱动选择、查询结果和连接释放。"
+    },
+    "auto_ontology/connectors/tests/test_nullability.py": {
+      "sections": [],
+      "overview": "确保不同数据库驱动对外统一返回布尔型的列可空标记。"
+    },
+    "auto_ontology/connectors/tests/test_oracle.py": {
+      "sections": [],
+      "overview": "覆盖 Oracle TCP 与 TCPS 连接、证书信任及池化操作。"
+    },
+    "auto_ontology/connectors/tests/test_postgres.py": {
+      "sections": [],
+      "overview": "检查 PostgreSQL 目录探查及重复列、空结果和含空值整数的保真读取。"
+    },
+    "auto_ontology/connectors/tests/test_redact_connection_string.py": {
+      "sections": [],
+      "overview": "验证脱敏逻辑能识别编码后的敏感参数名并遮盖连接密码。"
+    },
+    "auto_ontology/connectors/tests/test_registry_connection_strings.py": {
+      "sections": [],
+      "overview": "确保连接失败日志隐去口令与敏感查询参数，同时保留普通配置。"
+    },
+    "auto_ontology/connectors/tests/test_registry_dialects.py": {
+      "sections": [],
+      "overview": "核验所有已注册连接器声明的 SQL 方言均受 SQLGlot 支持。"
+    },
+    "auto_ontology/connectors/tests/test_snowflake.py": {
+      "sections": [],
+      "overview": "检查 Snowflake 模式选择的优先级及密钥认证配置。"
+    },
+    "auto_ontology/connectors/tests/test_sqlite.py": {
+      "sections": [],
+      "overview": "验证 SQLite 外键能解析显式列、隐式主键和复合引用。"
+    },
+    "auto_ontology/connectors/tests/test_statement_timeouts.py": {
+      "sections": [],
+      "overview": "检查各驱动支持逐条语句的超时设置及一致的异常语义。"
+    },
+    "auto_ontology/connectors/tests/test_trino.py": {
+      "sections": [],
+      "overview": "测试 Trino 注册、默认端口和有无认证的连接行为。"
+    },
+    "auto_ontology/connectors/tests/test_vault.py": {
+      "sections": [],
+      "overview": "确认 Vault 密钥不存在与登录或查询失败会返回不同结果。"
+    },
+    "auto_ontology/connectors/trino.py": {
+      "sections": [],
+      "overview": "解析 Trino 连接参数，处理限定表名及查询执行与元数据读取。"
+    },
+    "auto_ontology/connectors/vault.py": {
+      "sections": [],
+      "overview": "为界面管理的数据库连接读写、检查和删除 Vault 凭据。"
+    },
+    "auto_ontology/conversations/__init__.py": {
+      "sections": [],
+      "overview": "导出对话记忆的数据模型并按需加载摄取能力。"
+    },
+    "auto_ontology/conversations/embedding_rows.py": {
+      "sections": [],
+      "overview": "把对话轮次转换为待向量化文本，补入双方发言、轮序及相对日期。"
+    },
+    "auto_ontology/conversations/ingest.py": {
+      "sections": [],
+      "overview": "按转录内容同步会话轮次，清除已移除轮次及其向量。"
+    },
+    "auto_ontology/conversations/model.py": {
+      "sections": [],
+      "overview": "定义会话和轮次，将原始消息按发言者及会话边界合并为问答轮次。"
+    },
+    "auto_ontology/conversations/semantic/__init__.py": {
+      "sections": [],
+      "overview": "提供对话语义图模块的延迟加载入口。"
+    },
+    "auto_ontology/conversations/semantic/audit.py": {
+      "sections": [],
+      "overview": "审核推导边、主体归属和修订关系，复核可疑的双向边与实体合并。"
+    },
+    "auto_ontology/conversations/semantic/consolidate.py": {
+      "sections": [],
+      "overview": "结合名称、向量相似度和连接情况，合并同一对话中指代相同对象的节点。"
+    },
+    "auto_ontology/conversations/semantic/derive.py": {
+      "sections": [],
+      "overview": "根据轮次、取值和事件顺序推导修订及先后关系，无需额外模型调用。"
+    },
+    "auto_ontology/conversations/semantic/extract.py": {
+      "sections": [],
+      "overview": "分窗口请求模型抽取实体和陈述，规范名称、时间并记录来源证据。"
+    },
+    "auto_ontology/conversations/semantic/keys.py": {
+      "sections": [],
+      "overview": "按主体识别表示同一度量的不同属性键，并统一已确认的键名。"
+    },
+    "auto_ontology/conversations/semantic/note.py": {
+      "sections": [],
+      "overview": "将节点邻域、时间线和关联事实写成可注入提示词的文字说明。"
+    },
+    "auto_ontology/conversations/semantic/paths.py": {
+      "sections": [],
+      "overview": "把图中关系连同两端节点渲染成可整体向量化的路径文本。"
+    },
+    "auto_ontology/conversations/semantic/pipeline.py": {
+      "sections": [],
+      "overview": "编排单份对话的知识抽取、核验、归并、主体判定、关系生成与持久化。"
+    },
+    "auto_ontology/conversations/semantic/relate.py": {
+      "sections": [],
+      "overview": "按向量筛选陈述对，调用模型裁决关系类型并统一边的方向。"
+    },
+    "auto_ontology/conversations/semantic/store.py": {
+      "sections": [],
+      "overview": "读写对话语义节点和边，支持整图替换及局部关系更新。"
+    },
+    "auto_ontology/conversations/semantic/subject_agent.py": {
+      "sections": [],
+      "overview": "允许主体判定代理按需检索原始轮次，在作答前重组有关联的陈述。"
+    },
+    "auto_ontology/conversations/semantic/subjects.py": {
+      "sections": [],
+      "overview": "在完整转录抽取后批量选择每条陈述的主体并重建归属边。"
+    },
+    "auto_ontology/conversations/semantic/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识对话语义提取相关测试包。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_audit.py": {
+      "sections": [],
+      "overview": "覆盖结构冲突、主体归属、双向关系及合并决策的审计测试。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_check_writable.py": {
+      "sections": [],
+      "overview": "验证写入前能列出所有重名节点并接受合法的唯一名称。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_consolidate.py": {
+      "sections": [],
+      "overview": "测试同物异名可合并而不同类型、相距较远或陈述节点应保留。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_description_provenance.py": {
+      "sections": [],
+      "overview": "检查没有轮次证据的节点描述会被丢弃并计入日志。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_edge_evidence.py": {
+      "sections": [],
+      "overview": "验证关系引文可在所标注的轮次中找到，且转义可以还原。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_extract_failure.py": {
+      "sections": [],
+      "overview": "确保窗口抽取失败能指出出错轮次并阻止写入不完整图谱。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_forget_vectors.py": {
+      "sections": [],
+      "overview": "验证重建后能按标识删除旧节点和路径所对应的向量。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_ledger.py": {
+      "sections": [],
+      "overview": "检查流水线各阶段的变化记录与汇总统计。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_relate_conversation.py": {
+      "sections": [],
+      "overview": "验证重新关联对话时，裁决或嵌入失败不会破坏已有关系。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_semantic.py": {
+      "sections": [],
+      "overview": "覆盖分窗、属性键归一化、主体边、时序推导和邻域渲染。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_stale_vectors.py": {
+      "sections": [],
+      "overview": "检查重建时枚举并清理旧图向量，以及存储异常下的处理。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_store_description_sources.py": {
+      "sections": [],
+      "overview": "验证描述的来源证据可回读，且失去写入资格的任务无法覆盖图谱。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_store_edges.py": {
+      "sections": [],
+      "overview": "验证同一主键的重复知识边会合并各自的来源轮次。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_subject_agent.py": {
+      "sections": [],
+      "overview": "验证主体代理的轮次查询、停止条件、重分组和归属边写入。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_subjects.py": {
+      "sections": [],
+      "overview": "检查候选主体渲染、陈述分批、端点约束与模型选择的采纳规则。"
+    },
+    "auto_ontology/conversations/semantic/tests/test_verify.py": {
+      "sections": [],
+      "overview": "测试按来源轮次核验边与节点引文并清理无依据的关系。"
+    },
+    "auto_ontology/conversations/semantic/verify.py": {
+      "sections": [],
+      "overview": "分批对照原始发言复核知识边和节点引用，标记缺少支持的陈述。"
+    },
+    "auto_ontology/conversations/semantic/windows.py": {
+      "sections": [],
+      "overview": "保留完整轮次边界，转义消息并组装适合模型上下文的抽取窗口。"
+    },
+    "auto_ontology/conversations/sources/__init__.py": {
+      "sections": [],
+      "overview": "公开转录来源的抽象接口及双人聊天格式实现。"
+    },
+    "auto_ontology/conversations/sources/base.py": {
+      "sections": [],
+      "overview": "规定会话来源如何列举对话并读取统一格式的转录。"
+    },
+    "auto_ontology/conversations/sources/chat.py": {
+      "sections": [],
+      "overview": "读取用户与助手双人聊天日志，转换为可摄取的会话对象。"
+    },
+    "auto_ontology/conversations/sources/registry.py": {
+      "sections": [],
+      "overview": "根据来源名称选择并实例化对应的转录读取器。"
+    },
+    "auto_ontology/conversations/store.py": {
+      "sections": [],
+      "overview": "限定对话范围，从数据库读取轮次、锚点及轮次总数。"
+    },
+    "auto_ontology/conversations/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识对话摄取和图谱处理的测试包。"
+    },
+    "auto_ontology/conversations/tests/test_embedding_rows.py": {
+      "sections": [],
+      "overview": "检查嵌入文本是否保留问答双方、标识、轮次位置和时间信息。"
+    },
+    "auto_ontology/conversations/tests/test_ingest.py": {
+      "sections": [],
+      "overview": "检查更新转录时删除多余轮次与向量，保留未受影响的数据。"
+    },
+    "auto_ontology/conversations/tests/test_model.py": {
+      "sections": [],
+      "overview": "验证连续同角色消息合并、无人回答的提问和无提示开场回答的保留。"
+    },
+    "auto_ontology/conversations/tests/test_pipeline_verify.py": {
+      "sections": [],
+      "overview": "验证显式核验选项优先，未指定时回退到功能开关。"
+    },
+    "auto_ontology/conversations/tests/test_sources.py": {
+      "sections": [],
+      "overview": "检查聊天来源列举、完整轮次读取及根目录缺失时的行为。"
+    },
+    "auto_ontology/conversations/tests/test_turn_count.py": {
+      "sections": [],
+      "overview": "检验数据库按指定记忆范围统计轮次，避免混入其他会话。"
+    },
+    "auto_ontology/dal/__init__.py": {
+      "sections": [],
+      "overview": "提供按主题组织的数据访问入口及存储连接释放操作。"
+    },
+    "auto_ontology/dal/analysis_audit.py": {
+      "sections": [],
+      "overview": "为 SQL 和 PQL 分析共用所有者筛选、排序与创建修改审计。"
+    },
+    "auto_ontology/dal/attributes.py": {
+      "sections": [],
+      "overview": "维护列属性及语义外键，读取样例值并遍历可用的表连接路径。"
+    },
+    "auto_ontology/dal/candidates.py": {
+      "sections": [],
+      "overview": "将向量命中扩展为包含所属表、字段和 SQL 定义的提示词候选。"
+    },
+    "auto_ontology/dal/column_attribute_reviews.py": {
+      "sections": [],
+      "overview": "记录列属性认证时的列绑定，比较当前目录以识别漂移和失效认证。"
+    },
+    "auto_ontology/dal/connections.py": {
+      "sections": [],
+      "overview": "维护界面创建的数据源连接，管理凭据引用并验证连通性。"
+    },
+    "auto_ontology/dal/conversation_uploads.py": {
+      "sections": [],
+      "overview": "维护对话转录上传记录及构图状态，处理并发冲突和删除时的关联数据清理。"
+    },
+    "auto_ontology/dal/custom_analyses.py": {
+      "sections": [],
+      "overview": "查询及维护自定义 SQL 分析，检查名称、语句冲突与数据域范围。"
+    },
+    "auto_ontology/dal/datasources.py": {
+      "sections": [],
+      "overview": "读写数据库、模式、表和列的物理目录，支持分层枚举和排序。"
+    },
+    "auto_ontology/dal/exploration.py": {
+      "sections": [],
+      "overview": "构建数据与语义探索视图，汇总外键、共享 SQL、术语和属性关联。"
+    },
+    "auto_ontology/dal/groups.py": {
+      "sections": [],
+      "overview": "管理用户组及成员关系，验证角色、重名和不存在的用户。"
+    },
+    "auto_ontology/dal/model_interchange.py": {
+      "sections": [],
+      "overview": "校验数据库范围和模型冲突，在关系表与可交换的 YAML 模型间转换。"
+    },
+    "auto_ontology/dal/owners.py": {
+      "sections": [],
+      "overview": "定位编辑操作对应的目录或术语记录，并读取或更新用户及群组所有者。"
+    },
+    "auto_ontology/dal/pii.py": {
+      "sections": [],
+      "overview": "跟踪敏感列分类进度，清除样值并查找需要传播 PII 标记的属性。"
+    },
+    "auto_ontology/dal/pql_analyses.py": {
+      "sections": [],
+      "overview": "维护用于预测的 PQL 分析，按名称或查询内容检测冲突。"
+    },
+    "auto_ontology/dal/reset.py": {
+      "sections": [],
+      "overview": "按数据库清理物理目录、语义记录及相应的 pgvector 向量。"
+    },
+    "auto_ontology/dal/rules.py": {
+      "sections": [],
+      "overview": "保存基于全局搜索条件的打标规则，维护规则所关联的标签。"
+    },
+    "auto_ontology/dal/schema_version.py": {
+      "sections": [],
+      "overview": "比对 Alembic 最新版本和数据库已应用版本，阻止不兼容的服务启动。"
+    },
+    "auto_ontology/dal/scope_lock.py": {
+      "sections": [],
+      "overview": "利用 PostgreSQL 咨询锁协调按范围重置与并发写入。"
+    },
+    "auto_ontology/dal/search.py": {
+      "sections": [],
+      "overview": "在目录和语义对象中搜索，按分词、同义词及对象类型筛选命中。"
+    },
+    "auto_ontology/dal/search_filters.py": {
+      "sections": [],
+      "overview": "解析全局搜索的所有者、日期、数量等条件并构造查询表达式。"
+    },
+    "auto_ontology/dal/session.py": {
+      "sections": [],
+      "overview": "复用 PostgreSQL 引擎，为数据访问统一划定连接和写事务的生命周期。"
+    },
+    "auto_ontology/dal/sql_attribute_baselines.py": {
+      "sections": [],
+      "overview": "核验待评审的 SQL 定义，为早期认证的属性补录复核基线。"
+    },
+    "auto_ontology/dal/sql_attribute_reviews.py": {
+      "sections": [],
+      "overview": "对照上次人工复核的 SQL 绑定和当前目录，检测表达式、列类型等变化并推导认证状态。"
+    },
+    "auto_ontology/dal/sql_attributes.py": {
+      "sections": [],
+      "overview": "按 SQL 实际引用的全部表判断属性可见性，读写属性和绑定并处理名称或表达式冲突。"
+    },
+    "auto_ontology/dal/sql_fragments.py": {
+      "sections": [],
+      "overview": "提供目录和语义查询共用的 SQL 表达式，统一描述回退、认证判断和名称匹配。"
+    },
+    "auto_ontology/dal/tags.py": {
+      "sections": [],
+      "overview": "维护标签及其挂载对象，处理受保护标签、重名检查和列表排序。"
+    },
+    "auto_ontology/dal/term_families.py": {
+      "sections": [],
+      "overview": "读取术语家族候选、表关系和已有分组，按库替换检测结果。"
+    },
+    "auto_ontology/dal/terms.py": {
+      "sections": [],
+      "overview": "按语义范围查询术语、属性数和认证信息，并维护术语及关联对象。"
+    },
+    "auto_ontology/dal/tests/dal_surface.json": {
+      "sections": [],
+      "overview": "保存 DAL 公开函数及其签名快照，供接口兼容性测试比对。"
+    },
+    "auto_ontology/dal/tests/golden/dal_reads.json": {
+      "sections": [],
+      "overview": "保存标准数据集上 DAL 查询的预期结果和错误，供回归比对。"
+    },
+    "auto_ontology/dal/tests/test_analyses.py": {
+      "sections": [],
+      "overview": "验证自定义分析和 PQL 分析的创建人、所有者、可见范围与连接管理。"
+    },
+    "auto_ontology/dal/tests/test_analysis_audit.py": {
+      "sections": [],
+      "overview": "编译并检查两类分析共用的排序、空值处理及所有者筛选 SQL。"
+    },
+    "auto_ontology/dal/tests/test_attributes.py": {
+      "sections": [],
+      "overview": "用实际目录验证列属性、语义外键和跨表连接路径的遍历。"
+    },
+    "auto_ontology/dal/tests/test_candidates.py": {
+      "sections": [],
+      "overview": "验证候选富化能处理缺失、畸形配对及未知标签。"
+    },
+    "auto_ontology/dal/tests/test_close_store.py": {
+      "sections": [],
+      "overview": "确认关闭存储会释放数据库引擎且可重复执行。"
+    },
+    "auto_ontology/dal/tests/test_column_properties.py": {
+      "sections": [],
+      "overview": "核对列样本值、唯一性和日期格式写入，覆盖空输入及 JSON 编码。"
+    },
+    "auto_ontology/dal/tests/test_conversation_uploads.py": {
+      "sections": [],
+      "overview": "验证上传转录记录的生命周期、范围隔离及删除时关联图数据的清理。"
+    },
+    "auto_ontology/dal/tests/test_dal_surface.py": {
+      "sections": [],
+      "overview": "将 DAL 公开函数签名与快照比对，发现模块消失或接口漂移。"
+    },
+    "auto_ontology/dal/tests/test_databases.py": {
+      "sections": [],
+      "overview": "验证数据库卡片的方言、创建及采集时间字段和按区过滤行为。"
+    },
+    "auto_ontology/dal/tests/test_datasources_semantic.py": {
+      "sections": [],
+      "overview": "检查数据源详情中的术语、SQL 属性计数和描述回退规则。"
+    },
+    "auto_ontology/dal/tests/test_embedding_frames_order.py": {
+      "sections": [],
+      "overview": "确保向量化读取列时按序号排序，同序号再按标识排序。"
+    },
+    "auto_ontology/dal/tests/test_empty_column_marks.py": {
+      "sections": [],
+      "overview": "验证空列标记写入空列表、清除标记及跳过空事务的条件。"
+    },
+    "auto_ontology/dal/tests/test_exploration.py": {
+      "sections": [],
+      "overview": "核对探索图节点度数与关联分页总数、标签及可见范围的一致性。"
+    },
+    "auto_ontology/dal/tests/test_golden.py": {
+      "sections": [],
+      "overview": "重放保存的数据访问层读取用例，比对规范化结果及覆盖范围。"
+    },
+    "auto_ontology/dal/tests/test_groups.py": {
+      "sections": [],
+      "overview": "验证群组重名、未知账号、成员替换与删除的存储行为。"
+    },
+    "auto_ontology/dal/tests/test_metadata_batch.py": {
+      "sections": [],
+      "overview": "确认批量补写描述和样本值时保留已维护内容并限定到目标表。"
+    },
+    "auto_ontology/dal/tests/test_migration_revision.py": {
+      "sections": [],
+      "overview": "确认 Alembic 只有一个最新版本，且与 Helm 固定的版本一致。"
+    },
+    "auto_ontology/dal/tests/test_model_interchange.py": {
+      "sections": [],
+      "overview": "检验模型 YAML 导入导出的绑定解析、可空性保留及未解析分析的发布限制。"
+    },
+    "auto_ontology/dal/tests/test_reset.py": {
+      "sections": [],
+      "overview": "验证按库重置时级联清理目录和向量，同时保留其他数据库。"
+    },
+    "auto_ontology/dal/tests/test_rules.py": {
+      "sections": [],
+      "overview": "在 PostgreSQL 中验证保存搜索规则、生成时间及其应用的标签。"
+    },
+    "auto_ontology/dal/tests/test_schema_version.py": {
+      "sections": [],
+      "overview": "验证启动时区分版本匹配、落后、尚未迁移及数据库不可达。"
+    },
+    "auto_ontology/dal/tests/test_scope_lock.py": {
+      "sections": [],
+      "overview": "验证局部和全局重置等待相关写入，同时允许多个普通写入共享范围。"
+    },
+    "auto_ontology/dal/tests/test_search.py": {
+      "sections": [],
+      "overview": "验证全局搜索的子串、大小写和多词匹配以及不同对象的命中结果。"
+    },
+    "auto_ontology/dal/tests/test_search_filters.py": {
+      "sections": [],
+      "overview": "验证全局搜索依据可见所有者和属性过滤条件缩小结果范围。"
+    },
+    "auto_ontology/dal/tests/test_search_narrowing_sqlite.py": {
+      "sections": [],
+      "overview": "用内存 SQLite 验证未分配、所有者、属性计数和时间筛选谓词。"
+    },
+    "auto_ontology/dal/tests/test_search_tag_names.py": {
+      "sections": [],
+      "overview": "验证按标签名匹配规则、别名查询和循环标签重放的终止条件。"
+    },
+    "auto_ontology/dal/tests/test_semantic_fk_rank.py": {
+      "sections": [],
+      "overview": "确认语义外键依据发现方式、包含率和距离等证据排序。"
+    },
+    "auto_ontology/dal/tests/test_session.py": {
+      "sections": [],
+      "overview": "检查事务正常提交、异常回滚及嵌套调用复用外层事务。"
+    },
+    "auto_ontology/dal/tests/test_sql_attribute_reviews.py": {
+      "sections": [],
+      "overview": "验证 SQL 复核指纹忽略排版差异并能识别字面量和列绑定变化。"
+    },
+    "auto_ontology/dal/tests/test_sql_attributes.py": {
+      "sections": [],
+      "overview": "验证 SQL 属性跨区隐藏、列表与计数一致性和读写约束。"
+    },
+    "auto_ontology/dal/tests/test_sql_fragments.py": {
+      "sections": [],
+      "overview": "检查列与表缺少自身描述时的语义描述回退优先级。"
+    },
+    "auto_ontology/dal/tests/test_tags.py": {
+      "sections": [],
+      "overview": "验证标签读写、忽略大小写的名称匹配及标签与对象的关联。"
+    },
+    "auto_ontology/dal/tests/test_term_families.py": {
+      "sections": [],
+      "overview": "核对家族候选列顺序、有效关系来源、数据库边界和替换操作。"
+    },
+    "auto_ontology/dal/tests/test_terms.py": {
+      "sections": [],
+      "overview": "确认术语列表、计数和范围检查对无表或非语义术语采用一致规则。"
+    },
+    "auto_ontology/dal/tests/test_users.py": {
+      "sections": [],
+      "overview": "逐层验证数据库、模式和表授权的上下级可见范围，防止越权访问。"
+    },
+    "auto_ontology/dal/tests/test_zones.py": {
+      "sections": [],
+      "overview": "验证区域对三级目录的绑定、未知标识处理与成员维护。"
+    },
+    "auto_ontology/dal/users.py": {
+      "sections": [],
+      "overview": "将访问区域展开为允许读取的数据库、模式和表，供 DAL 生成过滤谓词。"
+    },
+    "auto_ontology/dal/zones.py": {
+      "sections": [],
+      "overview": "维护访问区域、成员和目录对象的绑定，按目录层级分类并检查重名。"
+    },
+    "auto_ontology/env.py": {
+      "sections": [],
+      "overview": "为各进程入口统一加载运行环境。"
+    },
+    "auto_ontology/infra/__init__.py": {
+      "sections": [],
+      "overview": "归集跨服务复用的实例级基础配置。"
+    },
+    "auto_ontology/infra/feature_flags.json": {
+      "sections": [],
+      "overview": "列出功能开关的键名、分组、默认状态和用户可读说明。"
+    },
+    "auto_ontology/infra/feature_flags.py": {
+      "sections": [],
+      "overview": "读取功能开关注册表、环境变量及前端配置表，解析开关和查询时限。"
+    },
+    "auto_ontology/infra/postgres.py": {
+      "sections": [],
+      "overview": "从环境配置生成各后端模块共用的 PostgreSQL 连接字符串。"
+    },
+    "auto_ontology/infra/tests/test_feature_flags.py": {
+      "sections": [],
+      "overview": "检查开关读取优先级、无效值回退和异常配置隔离。"
+    },
+    "auto_ontology/infra/tests/test_frontend_schema_qualified.py": {
+      "sections": [],
+      "overview": "检查后端访问 Prisma 表时显式限定模式，核对模型与已知表清单。"
+    },
+    "auto_ontology/ingestion_service/__init__.py": {
+      "sections": [],
+      "overview": "标识负责数据摄取、语义编译和对话构图的后台服务包。"
+    },
+    "auto_ontology/ingestion_service/connections.py": {
+      "sections": [],
+      "overview": "为摄取调度器解析已配置的数据源连接字符串和数据库名称。"
+    },
+    "auto_ontology/ingestion_service/conversation_graph_scheduler.py": {
+      "sections": [],
+      "overview": "按并发上限领取上传对话的构图任务，建立索引并记录处理结果。"
+    },
+    "auto_ontology/ingestion_service/data_scheduler.py": {
+      "sections": [],
+      "overview": "定时组织数据采集轮次并接受即时触发。"
+    },
+    "auto_ontology/ingestion_service/history.py": {
+      "sections": [],
+      "overview": "记录语义编译各轮起止状态，读取最近成功或最新失败的运行信息。"
+    },
+    "auto_ontology/ingestion_service/ingest.py": {
+      "sections": [],
+      "overview": "协调目录采集、PII 检测、规则重放及向量同步，处理重置和重新编译。"
+    },
+    "auto_ontology/ingestion_service/pii.py": {
+      "sections": [],
+      "overview": "将列的 PII 标记传播至语义属性，并触发样本值隐藏。"
+    },
+    "auto_ontology/ingestion_service/router.py": {
+      "sections": [],
+      "overview": "公开健康检查、采集、语义编译与停止、重置及对话构图接口。"
+    },
+    "auto_ontology/ingestion_service/rules.py": {
+      "sections": [],
+      "overview": "在目录或语义层变化后重放自动打标规则，提供线程调用入口。"
+    },
+    "auto_ontology/ingestion_service/scheduler.py": {
+      "sections": [],
+      "overview": "为采集服务的后台任务提供共用的周期运行和触发机制。"
+    },
+    "auto_ontology/ingestion_service/semantic_scheduler.py": {
+      "sections": [],
+      "overview": "调度周期语义编译并协调首次采集、状态跟踪及停止请求。"
+    },
+    "auto_ontology/ingestion_service/tests/test_completion_logs.py": {
+      "sections": [],
+      "overview": "检验采集和编译成功日志的计数、空结果与异常路径，防止误报成功。"
+    },
+    "auto_ontology/ingestion_service/tests/test_conversation_graph_scheduler.py": {
+      "sections": [],
+      "overview": "检查对话构图的排队顺序、并发上限、单次领取和状态记录。"
+    },
+    "auto_ontology/ingestion_service/tests/test_history.py": {
+      "sections": [],
+      "overview": "验证编译历史由迁移管理，并核对运行状态与数据库检查约束一致。"
+    },
+    "auto_ontology/ingestion_service/tests/test_semantic_reset_order.py": {
+      "sections": [],
+      "overview": "验证语义重置依次停止在途任务、等待退出、完成删除并重新构建。"
+    },
+    "auto_ontology/pii_detection/__init__.py": {
+      "sections": [],
+      "overview": "组织规则优先的列级个人信息识别和打标接口。"
+    },
+    "auto_ontology/pii_detection/detector.py": {
+      "sections": [],
+      "overview": "先按确定性规则识别 PII，再按配置让模型评估未决列。"
+    },
+    "auto_ontology/pii_detection/models.py": {
+      "sections": [],
+      "overview": "定义列输入、敏感状态和分类判定等检测与持久化共用的数据结构。"
+    },
+    "auto_ontology/pii_detection/rules.py": {
+      "sections": [],
+      "overview": "仅依据列元数据和高置信规则识别直接个人标识。"
+    },
+    "auto_ontology/pii_detection/service.py": {
+      "sections": [],
+      "overview": "批量保存检测结果并复用 PII 标签，将敏感标记传播至关联属性。"
+    },
+    "auto_ontology/pii_detection/tests/test_detector.py": {
+      "sections": [],
+      "overview": "核对敏感字段的完整名称匹配，避免子串或后缀误触发自动打标。"
+    },
+    "auto_ontology/pii_detection/tests/test_service.py": {
+      "sections": [],
+      "overview": "验证 PII 阈值、已有标签复用、已处理状态和空目录行为。"
+    },
+    "auto_ontology/retrieval/__init__.py": {
+      "sections": [],
+      "overview": "组织面向 SQL 生成的检索代理及其数据访问模块。"
+    },
+    "auto_ontology/retrieval/conversation/__init__.py": {
+      "sections": [],
+      "overview": "导出按对话轮次和语义图两种方式访问会话记忆的接口。"
+    },
+    "auto_ontology/retrieval/conversation/cutoff.py": {
+      "sections": [],
+      "overview": "解析用户指定的记录时间上界，判定证据是否在允许的时间范围内。"
+    },
+    "auto_ontology/retrieval/conversation/search.py": {
+      "sections": [],
+      "overview": "向量召回相关轮次，扩展上下文并按原对话顺序返回原文。"
+    },
+    "auto_ontology/retrieval/conversation/semantic_search.py": {
+      "sections": [],
+      "overview": "结合节点和路径向量召回语义邻域，按时间截止点筛选来源轮次。"
+    },
+    "auto_ontology/retrieval/conversation/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识对话检索相关测试包。"
+    },
+    "auto_ontology/retrieval/conversation/tests/test_cutoff.py": {
+      "sections": [],
+      "overview": "测试时间截止点解析与不同记录时间下证据的取舍。"
+    },
+    "auto_ontology/retrieval/conversation/tests/test_search.py": {
+      "sections": [],
+      "overview": "测试轮次排序、嵌入超时重试及从原始行读取命中文本。"
+    },
+    "auto_ontology/retrieval/conversation/tests/test_semantic_search.py": {
+      "sections": [],
+      "overview": "验证语义检索复用问题向量，并在语义层缺失时回退到轮次检索。"
+    },
+    "auto_ontology/retrieval/data_access/__init__.py": {
+      "sections": [],
+      "overview": "说明 SQL 智能体如何按数据来源选用候选、模式和回答格式化模块。"
+    },
+    "auto_ontology/retrieval/data_access/candidates.py": {
+      "sections": [],
+      "overview": "把向量命中与目录详情合并，按最佳得分去重、排序并限制候选数量。"
+    },
+    "auto_ontology/retrieval/data_access/custom_analyses.py": {
+      "sections": [],
+      "overview": "选择相关自定义分析与历史查询，整理为提示词中的参考段落。"
+    },
+    "auto_ontology/retrieval/data_access/graph_schemas.py": {
+      "sections": [],
+      "overview": "按标识从目录存储读取模式信息。"
+    },
+    "auto_ontology/retrieval/data_access/relevant_tables.py": {
+      "sections": [],
+      "overview": "把候选命中的表和列整理成统一结构，合并重复表和互补列信息。"
+    },
+    "auto_ontology/retrieval/data_access/response_formatting.py": {
+      "sections": [],
+      "overview": "为聊天回答中的目录实体添加高亮及跳转链接。"
+    },
+    "auto_ontology/retrieval/data_access/semantic_search.py": {
+      "sections": [],
+      "overview": "生成向量检索的元数据过滤条件，解析得分并统一语义结果结构。"
+    },
+    "auto_ontology/retrieval/data_access/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识检索数据访问与候选整理的测试包。"
+    },
+    "auto_ontology/retrieval/data_access/tests/test_relevant_tables.py": {
+      "sections": [],
+      "overview": "验证相关表结构重复规范化后字段不丢失，并检查默认数量上限。"
+    },
+    "auto_ontology/retrieval/entity_coverage/__init__.py": {
+      "sections": [],
+      "overview": "组织实体抽取、候选召回和覆盖度评分流程。"
+    },
+    "auto_ontology/retrieval/entity_coverage/agents/__init__.py": {
+      "sections": [],
+      "overview": "导出实体覆盖评估所需的问题抽取与评分代理。"
+    },
+    "auto_ontology/retrieval/entity_coverage/agents/coverage.py": {
+      "sections": [],
+      "overview": "按距离筛选和补全候选，用实体及取值的匹配情况计算覆盖比例。"
+    },
+    "auto_ontology/retrieval/entity_coverage/agents/question_extraction.py": {
+      "sections": [],
+      "overview": "一次调用模型完成问题清理与实体抽取，筛选实际使用的术语定义。"
+    },
+    "auto_ontology/retrieval/entity_coverage/main.py": {
+      "sections": [],
+      "overview": "准备实体覆盖评估状态并返回各实体的覆盖情况。"
+    },
+    "auto_ontology/retrieval/entity_coverage/models.py": {
+      "sections": [],
+      "overview": "定义问题抽取的完整与精简模型以及实体覆盖响应结构。"
+    },
+    "auto_ontology/retrieval/entity_coverage/pipeline.py": {
+      "sections": [],
+      "overview": "依次执行问题抽取、候选检索和覆盖评分。"
+    },
+    "auto_ontology/retrieval/entity_coverage/prompts.py": {
+      "sections": [],
+      "overview": "将词汇表及可选证据组织为实体抽取提示词。"
+    },
+    "auto_ontology/retrieval/entity_coverage/state.py": {
+      "sections": [],
+      "overview": "声明覆盖流水线共享的问题、检索器与模型等输入类型。"
+    },
+    "auto_ontology/retrieval/evidence/__init__.py": {
+      "sections": [],
+      "overview": "导出跨数据来源标识、读取和引用证据的统一接口。"
+    },
+    "auto_ontology/retrieval/evidence/reference.py": {
+      "sections": [],
+      "overview": "将来源指针解析为证据片段，管理答案中的引用。"
+    },
+    "auto_ontology/retrieval/evidence/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识查询证据处理的测试包。"
+    },
+    "auto_ontology/retrieval/evidence/tests/test_reference.py": {
+      "sections": [],
+      "overview": "检查未知来源、读取器缺失和越界引用的处理。"
+    },
+    "auto_ontology/retrieval/interactive/__init__.py": {
+      "sections": [],
+      "overview": "导出交互任务执行器和多轮交互协调功能。"
+    },
+    "auto_ontology/retrieval/interactive/agent.py": {
+      "sections": [],
+      "overview": "在任务预算内执行一轮 ReAct 推理，记录工具使用和交互结果。"
+    },
+    "auto_ontology/retrieval/interactive/clarify.py": {
+      "sections": [],
+      "overview": "协调澄清时机、默认排序提示和外部知识更新，避免反复追问。"
+    },
+    "auto_ontology/retrieval/interactive/completeness.py": {
+      "sections": [],
+      "overview": "结合最新澄清与已有定义，更新仍不完整的公式或阈值清单。"
+    },
+    "auto_ontology/retrieval/interactive/conditional_output.py": {
+      "sections": [],
+      "overview": "检测条件式输出模式，按开关为 SQL 生成补充针对性提示。"
+    },
+    "auto_ontology/retrieval/interactive/coordinator.py": {
+      "sections": [],
+      "overview": "协调澄清、追问与重试上下文，生成 SQL 并处理返回值的数值类型。"
+    },
+    "auto_ontology/retrieval/interactive/entity_resolution.py": {
+      "sections": [],
+      "overview": "在决定是否澄清前将问题中的实体与外部知识库匹配。"
+    },
+    "auto_ontology/retrieval/interactive/evidence.py": {
+      "sections": [],
+      "overview": "将相关知识中的公式、阈值和规则提炼为 SQL 生成证据。"
+    },
+    "auto_ontology/retrieval/interactive/followup_merge.py": {
+      "sections": [],
+      "overview": "根据上一轮问题及 SQL 恢复追问中的指代、表列名和必要约束。"
+    },
+    "auto_ontology/retrieval/interactive/grounding.py": {
+      "sections": [],
+      "overview": "从外部定义中挑选当前问题真正需要的公式和业务规则。"
+    },
+    "auto_ontology/retrieval/interactive/kb_coverage.py": {
+      "sections": [],
+      "overview": "解析知识条目，展开关联子项并过滤已被外部知识覆盖的问题实体。"
+    },
+    "auto_ontology/retrieval/interactive/knowledge.py": {
+      "sections": [],
+      "overview": "索引当前评测会话已获取的外部知识，按关键词和短语提供检索。"
+    },
+    "auto_ontology/retrieval/interactive/merge.py": {
+      "sections": [],
+      "overview": "把新的澄清答复融入当前问题，同时保留仍有效的公式和字段约束。"
+    },
+    "auto_ontology/retrieval/interactive/output_type.py": {
+      "sections": [],
+      "overview": "判断当前问题是否可跳过关于输出类型的澄清。"
+    },
+    "auto_ontology/retrieval/interactive/semantic_probe.py": {
+      "sections": [],
+      "overview": "从本体存储读取定义、描述和一跳连接，帮助判断问题是否需要用户澄清。"
+    },
+    "auto_ontology/retrieval/interactive/sql_postprocess.py": {
+      "sections": [],
+      "overview": "在精确结果评测前调整数值类型和排序，核对改写后的查询是否仍有效。"
+    },
+    "auto_ontology/retrieval/interactive/state.py": {
+      "sections": [],
+      "overview": "保存多轮交互中的问题、澄清历史、阶段与待提交结果。"
+    },
+    "auto_ontology/retrieval/interactive/types.py": {
+      "sections": [],
+      "overview": "定义交互阶段、轮次类型、询问用户及提交 SQL 的动作结构。"
+    },
+    "auto_ontology/retrieval/kumo/__init__.py": {
+      "sections": [],
+      "overview": "向 SQL 代理提供基于 KumoRFM 的关系数据预测入口。"
+    },
+    "auto_ontology/retrieval/kumo/budget.py": {
+      "sections": [],
+      "overview": "跟踪一次预测可用的数据量、表数和时间，超出容量时明确拒绝请求。"
+    },
+    "auto_ontology/retrieval/kumo/catalog_gateway.py": {
+      "sections": [],
+      "overview": "提供关系型 SDK 到 API Catalog 的本地兼容网关，转换模型请求。"
+    },
+    "auto_ontology/retrieval/kumo/column_reference.py": {
+      "sections": [],
+      "overview": "筛除敏感字段、指令式文本和危险值，生成可用于 PQL 过滤的列取值参考。"
+    },
+    "auto_ontology/retrieval/kumo/graph_cache.py": {
+      "sections": [],
+      "overview": "按目录及连接结构指纹缓存预测图，协调并发构建并限制等待时间。"
+    },
+    "auto_ontology/retrieval/kumo/kumo_model.py": {
+      "sections": [],
+      "overview": "封装 KumoRFM 模型，解析主键和链接预测并整理关系图上下文。"
+    },
+    "auto_ontology/retrieval/kumo/pql_gen.py": {
+      "sections": [],
+      "overview": "从问题生成 PQL，校验实体范围、分组和预测起点，失败时尝试修正。"
+    },
+    "auto_ontology/retrieval/kumo/predictor.py": {
+      "sections": [],
+      "overview": "按目录选择数据列，构建关系图并调用预测模型，统一容量拒绝和结果输出。"
+    },
+    "auto_ontology/retrieval/kumo/prompts.py": {
+      "sections": [],
+      "overview": "将图结构、业务上下文和约束拼装为 PQL 生成提示词。"
+    },
+    "auto_ontology/retrieval/kumo/rag.py": {
+      "sections": [],
+      "overview": "检索已核验的 PQL 示例供模型生成预测查询时参考。"
+    },
+    "auto_ontology/retrieval/kumo/telemetry.py": {
+      "sections": [],
+      "overview": "记录预测图标识与运行统计，输出日志前遮蔽字面量和异常细节。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_budget.py": {
+      "sections": [],
+      "overview": "验证预测在限额内正常返回，超出数据量、表数或时限时明确中止。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_catalog_compat.py": {
+      "sections": [],
+      "overview": "测试目录兼容处理对实体时间矛盾及受保护表的处置。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_catalog_gateway.py": {
+      "sections": [],
+      "overview": "验证兼容网关只移除保留推理配置，并正确声明关系模型。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_column_reference.py": {
+      "sections": [],
+      "overview": "验证安全的小规模词表可用于过滤，敏感内容和注入式取值不会传入提示。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_composite_keys.py": {
+      "sections": [],
+      "overview": "使用 KumoRFM SDK 检查复合主键和含空格列名能否按目录准确声明。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_eval_behaviour.py": {
+      "sections": [],
+      "overview": "模拟实际数仓取值，验证生成条件沿用真实拼写且不把样例当作全集。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_forecast_origin.py": {
+      "sections": [],
+      "overview": "验证明确指定的预测日期在分批执行和修正重试中保持一致。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_graph_cache.py": {
+      "sections": [],
+      "overview": "检查复用条件、图键隔离及模式变化后的缓存失效。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_population.py": {
+      "sections": [],
+      "overview": "测试超出单批预测能力时如何计数、判断上限并分批处理实体。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_pql_gen.py": {
+      "sections": [],
+      "overview": "检验 PQL 语句提取与校验，排除解释性文字中的伪指令。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_predictor.py": {
+      "sections": [],
+      "overview": "验证推断到重复关系时优先保留名称匹配目标主键的连接。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_prompts.py": {
+      "sections": [],
+      "overview": "检查组织背景只在提供时注入预测提示词。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_telemetry.py": {
+      "sections": [],
+      "overview": "检查图指纹能反映类型和时间列变化，并验证遥测脱敏。"
+    },
+    "auto_ontology/retrieval/kumo/tests/test_wiring.py": {
+      "sections": [],
+      "overview": "离线联测目录列投影、关系图构建、模型调用与容量或读表失败处理。"
+    },
+    "auto_ontology/retrieval/text_to_sql/__init__.py": {
+      "sections": [],
+      "overview": "组织从自然语言问题生成 SQL 并形成答复的检索模块。"
+    },
+    "auto_ontology/retrieval/text_to_sql/agents/__init__.py": {
+      "sections": [],
+      "overview": "归集候选检索、查询执行和答复处理等代理步骤。"
+    },
+    "auto_ontology/retrieval/text_to_sql/agents/candidates_retrieval.py": {
+      "sections": [],
+      "overview": "按实体召回语义候选并去重，根据覆盖度选择数据库后过滤候选集。"
+    },
+    "auto_ontology/retrieval/text_to_sql/agents/response.py": {
+      "sections": [],
+      "overview": "将代理得到的查询答案整理为面向用户的响应。"
+    },
+    "auto_ontology/retrieval/text_to_sql/agents/sql_execution.py": {
+      "sections": [],
+      "overview": "通过注入的连接器执行 SQL，适配方言、消除同名结果列并序列化返回行。"
+    },
+    "auto_ontology/retrieval/text_to_sql/agents/sql_unconstructable.py": {
+      "sections": [],
+      "overview": "在无法构造有效 SQL 时生成解释，向调用方传递失败原因。"
+    },
+    "auto_ontology/retrieval/text_to_sql/base.py": {
+      "sections": [],
+      "overview": "定义代理基类与执行包装，记录推理进度并封装步骤异常。"
+    },
+    "auto_ontology/retrieval/text_to_sql/chat_sql.py": {
+      "sections": [],
+      "overview": "记录聊天回合发出的 SQL 和凭据类型，为执行设置时间上限。"
+    },
+    "auto_ontology/retrieval/text_to_sql/connector_routing.py": {
+      "sections": [],
+      "overview": "根据 SQL 实际引用的表和候选库，为查询选择目标连接器。"
+    },
+    "auto_ontology/retrieval/text_to_sql/db_probe/__init__.py": {
+      "sections": [],
+      "overview": "导出数据库只读探测的配置与执行器。"
+    },
+    "auto_ontology/retrieval/text_to_sql/db_probe/config.py": {
+      "sections": [],
+      "overview": "从环境变量读取在线数据库探测的资源限制。"
+    },
+    "auto_ontology/retrieval/text_to_sql/db_probe/executor.py": {
+      "sections": [],
+      "overview": "仅接受只读查询，并按目标方言补充行数上限再执行探测。"
+    },
+    "auto_ontology/retrieval/text_to_sql/follow_up.py": {
+      "sections": [],
+      "overview": "结合有限的历史对话判断是否属于追问，必要时改写成独立问题。"
+    },
+    "auto_ontology/retrieval/text_to_sql/main.py": {
+      "sections": [],
+      "overview": "创建 SQL 代理状态并汇总各步骤，提供流式和完整答复及中断时的部分结果。"
+    },
+    "auto_ontology/retrieval/text_to_sql/models.py": {
+      "sections": [],
+      "overview": "定义候选过滤、追问消解和 SQL 生成所用的严格结构化输出。"
+    },
+    "auto_ontology/retrieval/text_to_sql/node_labels.py": {
+      "sections": [],
+      "overview": "为 SQL 处理各步骤提供面向用户的进度名称。"
+    },
+    "auto_ontology/retrieval/text_to_sql/numeric_types.py": {
+      "sections": [],
+      "overview": "识别 PostgreSQL 投影的数值类型并规范结果，便于精确比较。"
+    },
+    "auto_ontology/retrieval/text_to_sql/pipeline.py": {
+      "sections": [],
+      "overview": "运行 ReAct 步骤并按结果选择答案格式化或无法作答分支。"
+    },
+    "auto_ontology/retrieval/text_to_sql/prompts.py": {
+      "sections": [],
+      "overview": "构造共享的方言规则说明和上下文追问消解提示词。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/__init__.py": {
+      "sections": [],
+      "overview": "组织由模型控制检索、查询执行和答案提交的 ReAct 工具循环。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/agent.py": {
+      "sections": [],
+      "overview": "把一次 ReAct 回合接入 SQL 流水线，汇报工具进度并确定实际使用的表。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/answer_numbers.py": {
+      "sections": [],
+      "overview": "比较回答中的数值与查询返回值、可推导汇总和舍入结果，找出矛盾数字。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/answer_synthesis.py": {
+      "sections": [],
+      "overview": "依据实际 SQL 结果生成业务答复，检查数值依据并提供确定性回退。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/config.py": {
+      "sections": [],
+      "overview": "配置 ReAct 工具次数、模型重试、结果规模和观察文本长度限制。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/context.py": {
+      "sections": [],
+      "overview": "在同一回合的各工具间共享执行记录、可见数据与提交状态。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/conversation.py": {
+      "sections": [],
+      "overview": "按时间范围检索对话记忆，读取原始轮次并保留可引用的来源。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/empty_result.py": {
+      "sections": [],
+      "overview": "识别空结果或空集聚合，在提交前探测过滤值是否合理。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/grep.py": {
+      "sections": [],
+      "overview": "在超出显示长度的查询结果中搜索匹配片段。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/information.py": {
+      "sections": [],
+      "overview": "将目录命中渲染为术语、表和属性说明，支持空查询浏览及长度限制。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/jsonb_render.py": {
+      "sections": [],
+      "overview": "解析 JSON 列描述中的嵌套键并生成带引用和类型转换的 SQL 访问表达式。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/mode.py": {
+      "sections": [],
+      "overview": "根据问题场景和功能开关确定 ReAct 可用工具与允许提交的答案形式。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/precision.py": {
+      "sections": [],
+      "overview": "识别题目要求的数值精度，对仍需确认报告精度的结果暂缓提交。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/predict.py": {
+      "sections": [],
+      "overview": "通过 KumoRFM 执行预测工具，整理 PQL 涉及的表与预测来源。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/prompts.py": {
+      "sections": [],
+      "overview": "组合 ReAct 系统指令和工具定义，注入 SQL 范例、取值提示与交互约束。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/provenance.py": {
+      "sections": [],
+      "overview": "追踪最终查询生效的 CTE、来源表和过滤条件，识别实际使用的已保存分析。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/replayable.py": {
+      "sections": [],
+      "overview": "检查空结果后的最终查询能否重放，区分可复算的读操作和结果快照。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/requirements.py": {
+      "sections": [],
+      "overview": "提取问题明示的数值等约束，检查最终查询能否体现这些要求。"
+    },
+    "auto_ontology/retrieval/text_to_sql/react/siblings.py": {
+      "sections": [],
+      "overview": "为检索结果寻找近似表，列出可帮助辨别副本的表名、列与行数信息。"
+    },
+    "auto_ontology/retrieval/text_to_sql/state.py": {
+      "sections": [],
+      "overview": "定义 SQL 代理的请求和运行状态，统一选择待处理问题和数据源。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识自然语言到 SQL 的检索与执行测试包。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/react_fakes.py": {
+      "sections": [],
+      "overview": "为 ReAct 测试提供模拟目录、SQLite 连接及按脚本响应的模型。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_agent_run_failure.py": {
+      "sections": [],
+      "overview": "检查代理中途失败时能否报告出错步骤并保留已生成的 SQL 或部分答案。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_candidates_retrieval.py": {
+      "sections": [],
+      "overview": "验证按实体覆盖率选择数据库，并对并列命中和缺失实体作稳定处理。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_chart_specs.py": {
+      "sections": [],
+      "overview": "检验图表生成条件、分类聚合顺序与不适用时的回退行为。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_chat_sql.py": {
+      "sections": [],
+      "overview": "验证聊天 SQL 日志区分凭据来源并标记探测查询。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_connector_routing.py": {
+      "sections": [],
+      "overview": "测试跨库候选、CTE 和不可解析 SQL 下的连接器选择。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_coverage_extraction_failure.py": {
+      "sections": [],
+      "overview": "确保问题抽取无结果或抛错时不会产生误导性的覆盖评分。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_coverage_grade_values.py": {
+      "sections": [],
+      "overview": "测试数据中出现的具体取值能否在大小写和空白归一化后计入覆盖。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_date_format.py": {
+      "sections": [],
+      "overview": "验证日期格式推断对日月顺序、补零和不同小数秒精度的处理。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_db_probe_limit.py": {
+      "sections": [],
+      "overview": "验证探测行数上限符合不同数据库方言并保留已有上限。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_follow_up.py": {
+      "sections": [],
+      "overview": "检查追问改写仅使用有限历史，在无上下文或模型失败时保留原问。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_graph_state_failures.py": {
+      "sections": [],
+      "overview": "检查无效的代理返回会清除过期决策并给出明确失败状态。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_infrastructure_failure.py": {
+      "sections": [],
+      "overview": "验证底层故障导致问题无法作答时，最终响应仍给出原因或备用说明。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_main_evidence.py": {
+      "sections": [],
+      "overview": "检查状态初始化时对辅助证据、空值和推理模式配置的处理。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_numeric_types.py": {
+      "sections": [],
+      "overview": "测试数值类型对齐，避免对窗口函数或空整数列作不当转换。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_pipeline.py": {
+      "sections": [],
+      "overview": "验证代理分支、步骤通知顺序和中间结果写回运行状态的行为。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_question_accessors.py": {
+      "sections": [],
+      "overview": "验证原问题、独立追问和归一化问题的读取优先级。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_question_extraction_evidence.py": {
+      "sections": [],
+      "overview": "确保辅助证据仅用于问题消歧，缺省时省略对应提示段落。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_agent.py": {
+      "sections": [],
+      "overview": "验证 ReAct 回合结果向格式化步骤交接，保留目标库和可重放性说明。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_agent_tables.py": {
+      "sections": [],
+      "overview": "检查大小写变化不会让目标库的已提交表从结果中丢失。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_answer_numbers.py": {
+      "sections": [],
+      "overview": "测试答案中的数值能否由返回行、舍入、百分比或合理汇总解释。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_answer_synthesis.py": {
+      "sections": [],
+      "overview": "验证基于已执行结果生成业务答复，并处理空集、空值和多行输出。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_catalog.py": {
+      "sections": [],
+      "overview": "检验目录工具的 SQL 定义、所属表回传与自定义分析来源记录。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_conversation.py": {
+      "sections": [],
+      "overview": "验证会话检索遵守数据库范围并将说明、轮次和来源安全呈现给模型。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_empty_result.py": {
+      "sections": [],
+      "overview": "测试带过滤条件的空结果在首次提交时触发核查，以及关闭核查后的行为。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_fanout.py": {
+      "sections": [],
+      "overview": "验证连接扇出检查如何利用键和重复率识别被放大的聚合并影响 SQL 提交。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_graded_episode.py": {
+      "sections": [],
+      "overview": "验证外部评分器接管提交执行、错误反馈后继续同一会话及提问计费。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_grep.py": {
+      "sections": [],
+      "overview": "检查长工具输出分页保存、跨页检索和禁用检索时的行为。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_information.py": {
+      "sections": [],
+      "overview": "检查信息查询列举全库表、返回术语上下文及按类型检索。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_jsonb_render.py": {
+      "sections": [],
+      "overview": "检查 JSON 键路径、数值转换和保留字列名的 SQL 渲染。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_loop.py": {
+      "sections": [],
+      "overview": "覆盖 ReAct 检索、执行、提交、重复 SQL 复用和模型请求重试。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_precision.py": {
+      "sections": [],
+      "overview": "检验对平均值、比率等数值输出精度的追问条件，避免重复确认。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_predict.py": {
+      "sections": [],
+      "overview": "验证功能开关和请求模式如何控制 KumoRFM 预测工具的可用性。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_provenance.py": {
+      "sections": [],
+      "overview": "区分已检索、已引用和实际执行的分析，核对最终答案的来源记录。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_replayable.py": {
+      "sections": [],
+      "overview": "验证空结果探针及零值场景下最终 SQL 能否独立重放。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_requirements.py": {
+      "sections": [],
+      "overview": "检验问题约束遗漏时的提交拦截及补上条件后放行的行为。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_react_run_sql.py": {
+      "sections": [],
+      "overview": "验证执行前表列名解析、多级目录限定和未知标识纠错提示。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_sql_execution.py": {
+      "sections": [],
+      "overview": "检查 SQL 结果重复列名去重及浮点数序列化精度。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_stream_sql_events.py": {
+      "sections": [],
+      "overview": "核对流式输出中节点、提交 SQL 和回答的先后顺序。"
+    },
+    "auto_ontology/retrieval/text_to_sql/tests/test_visualization_analyze.py": {
+      "sections": [],
+      "overview": "确保明细查询保留完整表格，仅在明确适合比较时继续制图。"
+    },
+    "auto_ontology/retrieval/text_to_sql/visualization/__init__.py": {
+      "sections": [],
+      "overview": "向 SQL 答复流程导出可视化建议与图表规格生成入口。"
+    },
+    "auto_ontology/retrieval/text_to_sql/visualization/analyze.py": {
+      "sections": [],
+      "overview": "协调模型推荐和图表规格构建，将绘制交给客户端完成。"
+    },
+    "auto_ontology/retrieval/text_to_sql/visualization/chart_specs.py": {
+      "sections": [],
+      "overview": "根据结果数据框和绘图建议生成 KPI 或聚合图表规格。"
+    },
+    "auto_ontology/retrieval/text_to_sql/visualization/helpers.py": {
+      "sections": [],
+      "overview": "把 SQL 响应转换为数据框，清洗缺失值、列名和类型。"
+    },
+    "auto_ontology/retrieval/text_to_sql/visualization/prompts.py": {
+      "sections": [],
+      "overview": "定义可视化决策、图形推荐的模型提示词与结构化输出格式。"
+    },
+    "auto_ontology/semantic/__init__.py": {
+      "sections": [],
+      "overview": "标识从目录种子遍历并编译本体的语义层包。"
+    },
+    "auto_ontology/semantic/__main__.py": {
+      "sections": [],
+      "overview": "提供从命令行启动语义层编译的入口。"
+    },
+    "auto_ontology/semantic/attribute_descriptions.py": {
+      "sections": [],
+      "overview": "在语义层成形后，结合列上下文分批生成列属性描述。"
+    },
+    "auto_ontology/semantic/bridge_tables.py": {
+      "sections": [],
+      "overview": "识别仅含外键的桥表，为对应术语生成表达关联含义的 SQL 属性。"
+    },
+    "auto_ontology/semantic/cancellation.py": {
+      "sections": [],
+      "overview": "在运行中的语义编译任务与取消请求之间共享协作式停止信号。"
+    },
+    "auto_ontology/semantic/constants.py": {
+      "sections": [],
+      "overview": "集中定义语义图节点标签和关系类型。"
+    },
+    "auto_ontology/semantic/date_format.py": {
+      "sections": [],
+      "overview": "对照列样本检验日期候选格式并调整小数秒宽度和补零规则。"
+    },
+    "auto_ontology/semantic/deterministic.py": {
+      "sections": [],
+      "overview": "依据列元数据生成属性映射，排除外键候选并为缺失描述的列补充说明。"
+    },
+    "auto_ontology/semantic/domain.py": {
+      "sections": [],
+      "overview": "加载领域概览和系统提示词，为语义推断提供业务背景。"
+    },
+    "auto_ontology/semantic/embed.py": {
+      "sections": [],
+      "overview": "构建术语和属性的向量文本，支持逐表即时嵌入与批量重建。"
+    },
+    "auto_ontology/semantic/extension_tables.py": {
+      "sections": [],
+      "overview": "比较表名、主键和取值包含关系，确认扩展表后将其主键关联到父表。"
+    },
+    "auto_ontology/semantic/fk_suggester.py": {
+      "sections": [],
+      "overview": "筛选疑似外键列，结合样本和声明键向模型请求候选建议。"
+    },
+    "auto_ontology/semantic/fk_values.py": {
+      "sections": [],
+      "overview": "比较有序去重值，估计外键候选的包含率并处理数值、补零和歧义。"
+    },
+    "auto_ontology/semantic/loaders.py": {
+      "sections": [],
+      "overview": "从存储读取表列、外键及连接元数据并建立表索引。"
+    },
+    "auto_ontology/semantic/models.py": {
+      "sections": [],
+      "overview": "定义术语提议、列分配和外键选择等模型结构化输入输出。"
+    },
+    "auto_ontology/semantic/pii_values.py": {
+      "sections": [],
+      "overview": "标记 PII 后清除目录敏感值，并重建或移除仍含样本的向量。"
+    },
+    "auto_ontology/semantic/pipeline.py": {
+      "sections": [],
+      "overview": "并发编译尚未关联术语的表，按稳定顺序提交并汇总失败和取消情况。"
+    },
+    "auto_ontology/semantic/prompts/system_prompt.txt": {
+      "sections": [],
+      "overview": "约定语义编译使用清晰的驼峰术语名和贴近业务用户的措辞。"
+    },
+    "auto_ontology/semantic/prompts/system_prompt.txt.license": {
+      "sections": [],
+      "overview": "记录语义编译提示词的版权和 Apache 2.0 许可。"
+    },
+    "auto_ontology/semantic/semantic_fk.py": {
+      "sections": [],
+      "overview": "优先解析声明外键，再结合向量候选、模型判断和列值证据建立语义外键。"
+    },
+    "auto_ontology/semantic/sql_attribute_extractor.py": {
+      "sections": [],
+      "overview": "从表列及样本提取派生业务指标，过滤重复表达式和缺少数据支持的 SQL 条件。"
+    },
+    "auto_ontology/semantic/sql_attribute_suggester.py": {
+      "sections": [],
+      "overview": "从历史 SQL 抽取候选表达式，补全表名并交由模型评估是否建议为属性。"
+    },
+    "auto_ontology/semantic/term_extractor.py": {
+      "sections": [],
+      "overview": "从列规格提取术语、显示名和同义词，纠正遗漏分配并在调用失败时提供占位结果。"
+    },
+    "auto_ontology/semantic/term_families.py": {
+      "sections": [],
+      "overview": "按前缀、列相似度和关系证据识别重复模式中的术语家族，更新归属和向量。"
+    },
+    "auto_ontology/semantic/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识语义编译各阶段的测试包。"
+    },
+    "auto_ontology/semantic/tests/test_attribute_descriptions.py": {
+      "sections": [],
+      "overview": "验证外键解析后的属性描述提示词包含关联事实，避免重复说明和空请求。"
+    },
+    "auto_ontology/semantic/tests/test_bridge_tables.py": {
+      "sections": [],
+      "overview": "验证桥表在后续阶段跳过前已按结构完成标记。"
+    },
+    "auto_ontology/semantic/tests/test_cancellation.py": {
+      "sections": [],
+      "overview": "验证编译取消信号会阻止排队表继续处理，并由调度器中止操作触发。"
+    },
+    "auto_ontology/semantic/tests/test_compile.py": {
+      "sections": [],
+      "overview": "验证统一编译入口的后处理顺序、占位术语报告及日志数量限制。"
+    },
+    "auto_ontology/semantic/tests/test_compile_failures.py": {
+      "sections": [],
+      "overview": "确认部分表失败后仍处理其他表，并保留原始失败清单。"
+    },
+    "auto_ontology/semantic/tests/test_date_format.py": {
+      "sections": [],
+      "overview": "验证日期字符串推断如何处理顺序歧义和小数秒精度。"
+    },
+    "auto_ontology/semantic/tests/test_deterministic.py": {
+      "sections": [],
+      "overview": "确认确定性映射排除已知和疑似外键，并仅补写缺失描述。"
+    },
+    "auto_ontology/semantic/tests/test_embed.py": {
+      "sections": [],
+      "overview": "核对列样本的旧版 JSON 格式兼容性、长度限制及属性向量文本。"
+    },
+    "auto_ontology/semantic/tests/test_extension_tables.py": {
+      "sections": [],
+      "overview": "用人工候选及模拟模型验证扩展表的名称匹配、主键取值和父表筛选。"
+    },
+    "auto_ontology/semantic/tests/test_fk_suggester.py": {
+      "sections": [],
+      "overview": "验证外键建议在无模型候选、已声明外键及 UUID 列等场景的判定。"
+    },
+    "auto_ontology/semantic/tests/test_fk_values.py": {
+      "sections": [],
+      "overview": "检查截断样本、孤立值和数值字符串对包含率判断的影响。"
+    },
+    "auto_ontology/semantic/tests/test_pii_canaries.py": {
+      "sections": [],
+      "overview": "植入合成敏感值并跟踪编译流程，验证标签不可读时仍阻止样本外泄。"
+    },
+    "auto_ontology/semantic/tests/test_pii_values.py": {
+      "sections": [],
+      "overview": "验证清理 PII 样本后定位并替换过期向量，缺少嵌入器时删除残留内容。"
+    },
+    "auto_ontology/semantic/tests/test_pipeline.py": {
+      "sections": [],
+      "overview": "验证表并行完成顺序变化时仍按规范顺序提交，并完整记录失败表。"
+    },
+    "auto_ontology/semantic/tests/test_semantic_fk.py": {
+      "sections": [],
+      "overview": "覆盖跨表语义外键的检索、自引用、值验证和连接选择。"
+    },
+    "auto_ontology/semantic/tests/test_sql_attribute_extractor.py": {
+      "sections": [],
+      "overview": "验证列数不足时跳过模型、样本提示词格式及派生指标的筛选。"
+    },
+    "auto_ontology/semantic/tests/test_term_extractor.py": {
+      "sections": [],
+      "overview": "验证术语显示名清理、遗漏列重新分配及模型调用失败时的占位方案。"
+    },
+    "auto_ontology/semantic/tests/test_term_families.py": {
+      "sections": [],
+      "overview": "使用人工目录和关系验证家族检测对表数量、前缀及列相似度的要求。"
+    },
+    "auto_ontology/semantic/tests/test_unmatched_fks.py": {
+      "sections": [],
+      "overview": "验证未解析外键列归入列属性的规则及重新向量化失败时保留旧向量的行为。"
+    },
+    "auto_ontology/semantic/tests/test_usage_score.py": {
+      "sections": [],
+      "overview": "记录 SQL 属性建议当前使用零分并列排序、仍保留来源查询的约定。"
+    },
+    "auto_ontology/semantic/tests/test_visit_enter.py": {
+      "sections": [],
+      "overview": "覆盖单表采样限制、统计指标保存、外键检测和术语写入。"
+    },
+    "auto_ontology/semantic/tests/test_visit_enter_step_logs.py": {
+      "sections": [],
+      "overview": "验证逐表编译日志的步骤顺序以及跳过采样或向量化时的说明。"
+    },
+    "auto_ontology/semantic/unmatched_fks.py": {
+      "sections": [],
+      "overview": "为找不到目标的疑似外键列补建属性，挂接已有或新增术语并刷新向量。"
+    },
+    "auto_ontology/server/__init__.py": {
+      "sections": [],
+      "overview": "标识 Auto Ontology 业务 API 服务的 Python 包。"
+    },
+    "auto_ontology/server/chat/__init__.py": {
+      "sections": [],
+      "overview": "组织聊天路由、会话持久化及响应处理模块。"
+    },
+    "auto_ontology/server/chat/conversation_dal.py": {
+      "sections": [],
+      "overview": "检查聊天会话访问权限，从 PostgreSQL 限量加载历史并持久化助手和结果消息。"
+    },
+    "auto_ontology/server/chat/helpers.py": {
+      "sections": [],
+      "overview": "定义聊天请求结构，将 SQL 结果和图表整理为消息内容。"
+    },
+    "auto_ontology/server/chat/settings_dal.py": {
+      "sections": [],
+      "overview": "从元数据库读取用户配置的缩略语和自定义提示词。"
+    },
+    "auto_ontology/server/chat/tests/test_conversation_dal.py": {
+      "sections": [],
+      "overview": "检查历史消息过滤和轮次上限，避免将结果、图表与错误作为代理上下文。"
+    },
+    "auto_ontology/server/chat/tests/test_pump_sql_events.py": {
+      "sections": [],
+      "overview": "验证实时 SQL 事件会送达客户端，失败时仍保留最近一次查询。"
+    },
+    "auto_ontology/server/chat/tests/test_target_database.py": {
+      "sections": [],
+      "overview": "测试按 UUID 或忽略大小写的名称定位目标库并拒绝未知数据库。"
+    },
+    "auto_ontology/server/chat/tests/test_worker.py": {
+      "sections": [],
+      "overview": "验证预热工作进程在请求循环中复用现有连接器或重新解析连接。"
+    },
+    "auto_ontology/server/chat/worker.py": {
+      "sections": [],
+      "overview": "维护常驻聊天代理子进程与单槽预热池，支持刷新和关闭。"
+    },
+    "auto_ontology/server/connections/__init__.py": {
+      "sections": [],
+      "overview": "组织数据库连接列表及管理接口。"
+    },
+    "auto_ontology/server/connections/router.py": {
+      "sections": [],
+      "overview": "列举环境和界面配置的连接，提供连接测试、新建及变更接口。"
+    },
+    "auto_ontology/server/connections/service.py": {
+      "sections": [],
+      "overview": "测试连接、保存凭据并关联目录数据库，变更后刷新连接缓存。"
+    },
+    "auto_ontology/server/connections/tests/test_router_env.py": {
+      "sections": [],
+      "overview": "确保环境连接列表不返回凭据，配置缺失时返回空列表。"
+    },
+    "auto_ontology/server/connections/tests/test_service.py": {
+      "sections": [],
+      "overview": "覆盖不同驱动的连接创建、凭据隐去及无 Vault 时的持久化。"
+    },
+    "auto_ontology/server/conversation_uploads/__init__.py": {
+      "sections": [],
+      "overview": "组织对话转录上传、状态查询和移除功能。"
+    },
+    "auto_ontology/server/conversation_uploads/router.py": {
+      "sections": [],
+      "overview": "提供对话文件上传、列表、详情、重建语义图和删除接口。"
+    },
+    "auto_ontology/server/conversation_uploads/service.py": {
+      "sections": [],
+      "overview": "解析上传转录，处理同名冲突和摄取状态，协调删除时的向量清理。"
+    },
+    "auto_ontology/server/conversation_uploads/tests/test_router.py": {
+      "sections": [],
+      "overview": "核验转录上传权限、文件大小限制和服务异常到 HTTP 状态码的映射。"
+    },
+    "auto_ontology/server/conversation_uploads/tests/test_service.py": {
+      "sections": [],
+      "overview": "检查多会话与扁平消息解析、轮次编号以及上传后的摄取流程。"
+    },
+    "auto_ontology/server/custom_analyses/__init__.py": {
+      "sections": [],
+      "overview": "组织自定义 SQL 分析的目录管理功能。"
+    },
+    "auto_ontology/server/custom_analyses/service.py": {
+      "sections": [],
+      "overview": "协调自定义分析的 SQL 验证、持久化、向量更新及删除。"
+    },
+    "auto_ontology/server/custom_analyses/tests/test_service.py": {
+      "sections": [],
+      "overview": "测试自定义分析向量写入的数据库范围及无法识别来源库时的告警。"
+    },
+    "auto_ontology/server/datasources/__init__.py": {
+      "sections": [],
+      "overview": "界定数据源目录的 API 路由与服务模块。"
+    },
+    "auto_ontology/server/datasources/router.py": {
+      "sections": [],
+      "overview": "公开数据库到列的层级浏览接口，并处理目录对象更新和分析定义校验。"
+    },
+    "auto_ontology/server/datasources/service.py": {
+      "sections": [],
+      "overview": "校验目录节点编辑请求，保存属性变化并刷新受影响的目录及语义向量。"
+    },
+    "auto_ontology/server/datasources/tests/test_service.py": {
+      "sections": [],
+      "overview": "验证样本值仅允许文本列编辑及其他目录属性的更新行为。"
+    },
+    "auto_ontology/server/exploration/__init__.py": {
+      "sections": [],
+      "overview": "组织数据目录和语义层的图形探索接口。"
+    },
+    "auto_ontology/server/exploration/router.py": {
+      "sections": [],
+      "overview": "提供探索图、节点详情、关联边和语义路径的查询路由。"
+    },
+    "auto_ontology/server/exploration/service.py": {
+      "sections": [],
+      "overview": "集中导出探索图的数据访问函数与节点数量上限，供路由层调用。"
+    },
+    "auto_ontology/server/flags.py": {
+      "sections": [],
+      "overview": "按功能开关生成 FastAPI 依赖，在功能关闭时隐藏对应路由。"
+    },
+    "auto_ontology/server/health/__init__.py": {
+      "sections": [],
+      "overview": "标识用于服务健康检查的 API 模块。"
+    },
+    "auto_ontology/server/health/checks.py": {
+      "sections": [],
+      "overview": "为后端和摄取服务提供存储连通性与数据库模式版本就绪检查。"
+    },
+    "auto_ontology/server/health/router.py": {
+      "sections": [],
+      "overview": "分别暴露健康状态与进程存活探测接口。"
+    },
+    "auto_ontology/server/identity.py": {
+      "sections": [],
+      "overview": "读取可信 Next.js 网关转发的用户身份，供后端请求处理使用。"
+    },
+    "auto_ontology/server/ingestion/__init__.py": {
+      "sections": [],
+      "overview": "组织后端访问摄取服务的客户端功能。"
+    },
+    "auto_ontology/server/ingestion/proxy.py": {
+      "sections": [],
+      "overview": "向摄取服务转发数据抽取、语义编译、会话建图与重置请求。"
+    },
+    "auto_ontology/server/metadata/__init__.py": {
+      "sections": [],
+      "overview": "标识问题实体覆盖度接口所在的服务包。"
+    },
+    "auto_ontology/server/metadata/router.py": {
+      "sections": [],
+      "overview": "接收问题实体覆盖度请求并交给服务层评分。"
+    },
+    "auto_ontology/server/metadata/service.py": {
+      "sections": [],
+      "overview": "组织问题实体覆盖度分析，组装响应并区分预测流程错误。"
+    },
+    "auto_ontology/server/model_interchange/__init__.py": {
+      "sections": [],
+      "overview": "组织本体模型 YAML 交换的 HTTP 接口。"
+    },
+    "auto_ontology/server/model_interchange/embed.py": {
+      "sections": [],
+      "overview": "从导入的表、列和语义对象组装向量记录，缓存后分批写入。"
+    },
+    "auto_ontology/server/model_interchange/router.py": {
+      "sections": [],
+      "overview": "通过 HTTP 导入和导出原生 Auto Ontology 及 Apache Ossie 模型。"
+    },
+    "auto_ontology/server/model_interchange/schemas.py": {
+      "sections": [],
+      "overview": "定义模型 YAML 的数据库、表、列、外键、术语及导入冲突等 Pydantic 结构。"
+    },
+    "auto_ontology/server/model_interchange/service.py": {
+      "sections": [],
+      "overview": "协调原生和 Apache Ossie 模型的 YAML 转换、导出及串行导入。"
+    },
+    "auto_ontology/server/model_interchange/tests/test_import_conflicts.py": {
+      "sections": [],
+      "overview": "验证导入前汇总路径标识冲突、拒绝时不写入并返回 HTTP 错误详情。"
+    },
+    "auto_ontology/server/model_interchange/tests/test_model_interchange.py": {
+      "sections": [],
+      "overview": "验证导出分组、语义外键默认值、模型转换及导入过程。"
+    },
+    "auto_ontology/server/model_interchange/tests/test_router.py": {
+      "sections": [],
+      "overview": "验证替换式导入仅允许管理员执行，普通查看者仍可追加导入。"
+    },
+    "auto_ontology/server/models.py": {
+      "sections": [],
+      "overview": "定义响应中复用的目录条目、标签、所有者、用户组及搜索结果模型。"
+    },
+    "auto_ontology/server/owners.py": {
+      "sections": [],
+      "overview": "判断用户能否编辑对象，校验所分配的所有者是否有效。"
+    },
+    "auto_ontology/server/pagination.py": {
+      "sections": [],
+      "overview": "为列表路由统一定义分页查询参数。"
+    },
+    "auto_ontology/server/pql_analyses/__init__.py": {
+      "sections": [],
+      "overview": "组织基于 PQL 的预测分析管理功能。"
+    },
+    "auto_ontology/server/pql_analyses/service.py": {
+      "sections": [],
+      "overview": "协调 PQL 预测分析的创建、编辑、向量同步和删除。"
+    },
+    "auto_ontology/server/pql_analyses/tests/test_service.py": {
+      "sections": [],
+      "overview": "检查并发编辑或删除时 PQL 分析保留正确审计信息且不会意外重建。"
+    },
+    "auto_ontology/server/responses.py": {
+      "sections": [],
+      "overview": "为 API 路由定义统一的数据、分页列表、运行状态和健康检查响应结构。"
+    },
+    "auto_ontology/server/rules/__init__.py": {
+      "sections": [],
+      "overview": "组织自动为搜索命中对象添加标签的规则管理接口。"
+    },
+    "auto_ontology/server/rules/router.py": {
+      "sections": [],
+      "overview": "校验规则名称、搜索条件与引用标签，处理打标规则增删改查。"
+    },
+    "auto_ontology/server/rules/service.py": {
+      "sections": [],
+      "overview": "重放规则保存的搜索条件，为匹配对象维护标签并处理 PII 值隐藏。"
+    },
+    "auto_ontology/server/rules/tests/test_router.py": {
+      "sections": [],
+      "overview": "检查规则保存时能否拦截无有效字符、过短的检索词和非法筛选组合。"
+    },
+    "auto_ontology/server/rules/tests/test_service.py": {
+      "sections": [],
+      "overview": "验证各类搜索命中到可标记目标的映射及不支持类型的过滤。"
+    },
+    "auto_ontology/server/search/__init__.py": {
+      "sections": [],
+      "overview": "组织跨目录和语义层的全局搜索服务。"
+    },
+    "auto_ontology/server/search/constants.py": {
+      "sections": [],
+      "overview": "定义全局搜索路由和服务共用的参数常量。"
+    },
+    "auto_ontology/server/search/router.py": {
+      "sections": [],
+      "overview": "接收包含多种筛选条件的全局搜索请求，分别返回命中项或匹配总数。"
+    },
+    "auto_ontology/server/search/service.py": {
+      "sections": [],
+      "overview": "校验全局搜索条件，确定对象类型，结合名称和同义词对结果排序。"
+    },
+    "auto_ontology/server/search/tests/test_service.py": {
+      "sections": [],
+      "overview": "验证搜索标签与同义词选项互不干扰，以及对象类型默认范围。"
+    },
+    "auto_ontology/server/search/tests/test_tokens.py": {
+      "sections": [],
+      "overview": "验证分隔符、特殊字符和同义词参与查询分词时的边界。"
+    },
+    "auto_ontology/server/semantic_compilation/__init__.py": {
+      "sections": [],
+      "overview": "组织语义层编译、重置和状态查询接口。"
+    },
+    "auto_ontology/server/semantic_compilation/router.py": {
+      "sections": [],
+      "overview": "调用摄取服务触发语义编译或重置，并查询运行状态。"
+    },
+    "auto_ontology/server/semantic_compilation/tests/test_router.py": {
+      "sections": [],
+      "overview": "验证重置请求传递目标数据库，未设范围时执行全量重置且不阻塞事件循环。"
+    },
+    "auto_ontology/server/sql_attributes/__init__.py": {
+      "sections": [],
+      "overview": "组织 SQL 派生属性的查询和编辑功能。"
+    },
+    "auto_ontology/server/sql_attributes/description_suggester.py": {
+      "sections": [],
+      "overview": "按需调用模型为单个 SQL 属性拟定描述并限制输出长度。"
+    },
+    "auto_ontology/server/sql_attributes/router.py": {
+      "sections": [],
+      "overview": "提供 SQL 属性增删改查、表达式校验和描述建议接口。"
+    },
+    "auto_ontology/server/sql_attributes/service.py": {
+      "sections": [],
+      "overview": "协调 SQL 属性的表达式验证、绑定写入、复核及向量更新。"
+    },
+    "auto_ontology/server/sql_utils.py": {
+      "sections": [],
+      "overview": "复用数据库方言和模式信息，为自定义分析和 SQL 属性校验 SQL。"
+    },
+    "auto_ontology/server/tags/__init__.py": {
+      "sections": [],
+      "overview": "组织可应用于不同目录对象的用户标签管理功能。"
+    },
+    "auto_ontology/server/tags/router.py": {
+      "sections": [],
+      "overview": "维护标签定义，列举关联目标并处理标签绑定与移除。"
+    },
+    "auto_ontology/server/tags/tests/test_router.py": {
+      "sections": [],
+      "overview": "验证系统 PII 标签不可被删除或改名，普通标签仍可正常管理。"
+    },
+    "auto_ontology/server/terms/__init__.py": {
+      "sections": [],
+      "overview": "标识术语查询和属性维护的服务包。"
+    },
+    "auto_ontology/server/terms/service.py": {
+      "sections": [],
+      "overview": "组织术语分页读取、列属性更新与关联术语向量刷新。"
+    },
+    "auto_ontology/server/terms/tests/test_service.py": {
+      "sections": [],
+      "overview": "检查列属性更新前的样本值校验、对象不存在及描述编辑行为。"
+    },
+    "auto_ontology/server/tests/test_custom_analysis_validation.py": {
+      "sections": [],
+      "overview": "检查自定义分析中的 SQL 解析错误能否返回 HTTP 422。"
+    },
+    "auto_ontology/server/tests/test_exploration_custom_analysis.py": {
+      "sections": [],
+      "overview": "验证关闭自定义分析后探索详情隐藏对应字段内容，其他信息不变。"
+    },
+    "auto_ontology/server/tests/test_flags.py": {
+      "sections": [],
+      "overview": "检查每次路由请求均读取功能开关，关闭时返回 HTTP 404。"
+    },
+    "auto_ontology/server/tests/test_identity.py": {
+      "sections": [],
+      "overview": "验证可信网关的身份转发、必需身份缺失和无状态请求行为。"
+    },
+    "auto_ontology/server/tests/test_sql_utils.py": {
+      "sections": [],
+      "overview": "测试 SQL 校验在不同连接器下的方言选择与缺省回退。"
+    },
+    "auto_ontology/server/tests/test_tag_target_type.py": {
+      "sections": [],
+      "overview": "核对 API 与数据访问层定义的标签目标类型是否完全一致。"
+    },
+    "auto_ontology/server/users/__init__.py": {
+      "sections": [],
+      "overview": "组织用户组、角色权限及账户身份查询功能。"
+    },
+    "auto_ontology/server/users/access.json": {
+      "sections": [],
+      "overview": "保存角色对目录、查询、语义管理和模型交换等资源的授权动作。"
+    },
+    "auto_ontology/server/users/permissions.py": {
+      "sections": [],
+      "overview": "根据共享权限文件把用户组角色展开为各资源的操作权限。"
+    },
+    "auto_ontology/server/users/postgres_dal.py": {
+      "sections": [],
+      "overview": "查询 PostgreSQL 中 Better Auth 用户的角色并判断管理员身份。"
+    },
+    "auto_ontology/server/users/router.py": {
+      "sections": [],
+      "overview": "列出可选所有者与用户组，校验管理员权限后维护组成员和角色。"
+    },
+    "auto_ontology/server/users/tests/test_owners.py": {
+      "sections": [],
+      "overview": "验证账户角色和所属用户组如何共同决定对象编辑权。"
+    },
+    "auto_ontology/server/users/tests/test_permissions.py": {
+      "sections": [],
+      "overview": "核验管理员、查看者的权限范围及未知角色的处理。"
+    },
+    "auto_ontology/server/users/tests/test_router.py": {
+      "sections": [],
+      "overview": "覆盖用户组写入所需的管理员身份、读取限制与所有者列表。"
+    },
+    "auto_ontology/server/zones/__init__.py": {
+      "sections": [],
+      "overview": "组织访问区域的 API 与响应转换模块。"
+    },
+    "auto_ontology/server/zones/constants.py": {
+      "sections": [],
+      "overview": "定义访问区域图使用的节点标签和关系常量。"
+    },
+    "auto_ontology/server/zones/router.py": {
+      "sections": [],
+      "overview": "提供语义域查询、创建、修改、删除及状态切换接口。"
+    },
+    "auto_ontology/server/zones/utils.py": {
+      "sections": [],
+      "overview": "将区域及其目录对象转换为 API 约定的名称和响应结构。"
+    },
+    "auto_ontology/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识后端跨模块回归及集成测试包。"
+    },
+    "auto_ontology/tests/conftest.py": {
+      "sections": [],
+      "overview": "在 pytest 初始化时通过 dotenv 加载测试所需环境变量。"
+    },
+    "auto_ontology/tests/interactive/__init__.py": {
+      "sections": [],
+      "overview": "标识交互式查询与澄清流程测试包。"
+    },
+    "auto_ontology/tests/interactive/test_coordinator.py": {
+      "sections": [],
+      "overview": "验证交互协调器必须接收轮次类型及调试时的错误注入逻辑。"
+    },
+    "auto_ontology/tests/interactive/test_grounding.py": {
+      "sections": [],
+      "overview": "验证知识图谱为空或模型没有匹配时的上下文生成行为。"
+    },
+    "auto_ontology/tests/interactive/test_interactive_agent.py": {
+      "sections": [],
+      "overview": "检查交互任务在同一评分回合完成各阶段，并通过模式自省取得真实列名。"
+    },
+    "auto_ontology/tests/interactive/test_kb_coverage_shared_entry.py": {
+      "sections": [],
+      "overview": "验证多个术语共用同一知识条目时的覆盖度计算。"
+    },
+    "auto_ontology/tests/interactive/test_knowledge.py": {
+      "sections": [],
+      "overview": "核对知识条目按显式提及、依赖关系和词汇重合程度排序。"
+    },
+    "auto_ontology/tests/interactive/test_schema_overview.py": {
+      "sections": [],
+      "overview": "验证紧凑模式摘要能解析带引号的 DDL，并按表组织列含义。"
+    },
+    "auto_ontology/tests/interactive/test_semantic_probe.py": {
+      "sections": [],
+      "overview": "区分单键确定连接、多键歧义与同表无须连接的澄清场景。"
+    },
+    "auto_ontology/tests/interactive/test_sql_postprocess.py": {
+      "sections": [],
+      "overview": "检查 SQL 后处理读取真实列名时的超时取消与降级逻辑。"
+    },
+    "auto_ontology/tests/test_postgres_connection_url.py": {
+      "sections": [],
+      "overview": "防止 PostgreSQL 连接串中的用户名和密码特殊字符破坏 URL。"
+    },
+    "auto_ontology/tests/test_table_without_columns_validation.py": {
+      "sections": [],
+      "overview": "验证仅含 COUNT(*) 等无显式列名的查询仍能解析已知表。"
+    },
+    "auto_ontology/utils/__init__.py": {
+      "sections": [],
+      "overview": "汇集服务端、采集任务与开发工具共用的辅助模块。"
+    },
+    "auto_ontology/utils/catalog_embed_sync.py": {
+      "sections": [],
+      "overview": "比较当前目录文本与历史嵌入文本，仅更新新增或改变的表列向量并清理失效记录。"
+    },
+    "auto_ontology/utils/catalog_reembed.py": {
+      "sections": [],
+      "overview": "在目录人工编辑后刷新受影响表列的数据向量。"
+    },
+    "auto_ontology/utils/column_types.py": {
+      "sections": [],
+      "overview": "按列类型判断样本值能否手动编辑，并生成拒绝编辑的错误说明。"
+    },
+    "auto_ontology/utils/embedding.py": {
+      "sections": [],
+      "overview": "适配 NIM 和推理 API 的文本嵌入请求，处理模型参数和拒绝输入。"
+    },
+    "auto_ontology/utils/embedding_rows.py": {
+      "sections": [],
+      "overview": "将表列数据帧转换为包含目录描述及样本的嵌入文本和元数据行。"
+    },
+    "auto_ontology/utils/llm_invoke.py": {
+      "sections": [],
+      "overview": "创建模型客户端，统一文本与结构化调用的并发限制、重试和模型回退。"
+    },
+    "auto_ontology/utils/model_config.py": {
+      "sections": [],
+      "overview": "统一解析模型名称、服务地址与凭据的环境配置及默认值。"
+    },
+    "auto_ontology/utils/rebuild_catalog_embeddings.py": {
+      "sections": [],
+      "overview": "命令行重建指定数据库的表列向量，可选择只处理已变化的行。"
+    },
+    "auto_ontology/utils/rerank.py": {
+      "sections": [],
+      "overview": "向已配置的排序端点提交查询和候选，根据返回得分重排命中项。"
+    },
+    "auto_ontology/utils/retriever.py": {
+      "sections": [],
+      "overview": "封装 pgvector 检索、查询向量化和临时故障重试，管理共享检索器。"
+    },
+    "auto_ontology/utils/sample_values.py": {
+      "sections": [],
+      "overview": "解析和序列化目录列样本，兼容旧版 JSON 字符串和原生列表。"
+    },
+    "auto_ontology/utils/sql_equivalence.py": {
+      "sections": [],
+      "overview": "生成忽略排版与非引用标识符大小写的 SQL 等价键。"
+    },
+    "auto_ontology/utils/sql_identifiers.py": {
+      "sections": [],
+      "overview": "按数据库方言转义标识符并组合多级限定名称。"
+    },
+    "auto_ontology/utils/sql_limits.py": {
+      "sections": [],
+      "overview": "为后端生成的 SQL 添加适合目标方言的行数上限。"
+    },
+    "auto_ontology/utils/tests/test_catalog_embed_sync.py": {
+      "sections": [],
+      "overview": "验证重新采集时仅向量化新增或变化的文本，并清理已删除行。"
+    },
+    "auto_ontology/utils/tests/test_catalog_reembed.py": {
+      "sections": [],
+      "overview": "检查单列编辑经过所属表刷新目录向量的路径。"
+    },
+    "auto_ontology/utils/tests/test_column_types.py": {
+      "sections": [],
+      "overview": "验证文本、半结构化、非文本和数组类型的样本编辑限制。"
+    },
+    "auto_ontology/utils/tests/test_embedding.py": {
+      "sections": [],
+      "overview": "覆盖不同模型所需的嵌入请求字段、文本前缀及异常响应。"
+    },
+    "auto_ontology/utils/tests/test_embedding_rows.py": {
+      "sections": [],
+      "overview": "逐项核对表列嵌入文本的内容、空字段省略规则和元数据。"
+    },
+    "auto_ontology/utils/tests/test_llm_invoke.py": {
+      "sections": [],
+      "overview": "覆盖不同模型的消息顺序、结构化输出参数、调用回退及异常处理。"
+    },
+    "auto_ontology/utils/tests/test_model_config.py": {
+      "sections": [],
+      "overview": "验证 API 密钥前缀对应的默认模型，以及显式配置的覆盖优先级。"
+    },
+    "auto_ontology/utils/tests/test_rerank.py": {
+      "sections": [],
+      "overview": "核对两类排序服务的请求结构、地址拼接、错误传播及空输入处理。"
+    },
+    "auto_ontology/utils/tests/test_retriever.py": {
+      "sections": [],
+      "overview": "确认检索器重试超时等临时故障，遇到客户端错误及时停止。"
+    },
+    "auto_ontology/utils/tests/test_sample_values.py": {
+      "sections": [],
+      "overview": "检查样本值格式兼容、空项过滤与标量类型保留。"
+    },
+    "auto_ontology/utils/tests/test_sql_equivalence.py": {
+      "sections": [],
+      "overview": "区分可规范化的 SQL 表达式与具有不同语义的字面量和标识符。"
+    },
+    "auto_ontology/utils/tests/test_sql_identifiers.py": {
+      "sections": [],
+      "overview": "验证各方言标识符引用方式及多段限定名的空值处理。"
+    },
+    "auto_ontology/utils/tests/test_sql_limits.py": {
+      "sections": [],
+      "overview": "验证不同方言的行数限制写法，覆盖 Oracle 的 FETCH FIRST 处理。"
+    },
+    "auto_ontology/vdb/__init__.py": {
+      "sections": [],
+      "overview": "初始化目录、语义、对话及路径向量集合，为同一集合复用存储实例。"
+    },
+    "auto_ontology/vdb/postgres.py": {
+      "sections": [],
+      "overview": "以 PostgreSQL 和 pgvector 实现向量存储，提供 COPY 批量写入、去重和查询。"
+    },
+    "auto_ontology/vdb/records.py": {
+      "sections": [],
+      "overview": "将已有向量的行转换为检索所需的记录并写入向量库。"
+    },
+    "auto_ontology/vdb/tests/test_content_lookup.py": {
+      "sections": [],
+      "overview": "验证向量内容片段查询的标识范围、字面匹配和空集合行为。"
+    },
+    "auto_ontology/vdb/tests/test_postgres_write.py": {
+      "sections": [],
+      "overview": "检验 COPY 写入对缺失向量、重复标识、随机标识及元数据的处理。"
+    },
+    "auto_ontology/vdb/tests/test_records.py": {
+      "sections": [],
+      "overview": "确认写入记录保留检索所需元数据，跳过不可搜索行且不修改原输入。"
+    },
+    "auto_ontology/vdb/tests/test_shared_vdb.py": {
+      "sections": [],
+      "overview": "确认多次搜索复用同一集合实例，不同集合各自隔离。"
+    },
+    "auto_ontology/vdb/tests/test_vector_index.py": {
+      "sections": [],
+      "overview": "用查询计划验证向量检索能命中 HNSW 索引并正确转换参数类型。"
+    },
+    "auto_ontology/version.py": {
+      "sections": [],
+      "overview": "解析运行中应用的版本号。"
+    },
+    "dev_tools/README.md": {
+      "sections": [],
+      "overview": "说明本地环境、测试数据、采集、发布工具及其与持续集成的关系。"
+    },
+    "dev_tools/__init__.py": {
+      "sections": [],
+      "overview": "将代码生成、环境配置和发布工具组织为可导入的开发工具包。"
+    },
+    "dev_tools/_add_spdx_headers.py": {
+      "sections": [],
+      "overview": "为 NVIDIA 编写的源文件补充缺失的 SPDX 许可头。"
+    },
+    "dev_tools/check_skill_claims.py": {
+      "sections": [],
+      "overview": "对照 OpenAPI、权限及 MCP 工具清单核验技能文档中的操作声明。"
+    },
+    "dev_tools/fixtures/__init__.py": {
+      "sections": [],
+      "overview": "组织测试数据库及数据访问层回归快照工具。"
+    },
+    "dev_tools/fixtures/build_sqlite_fixtures.py": {
+      "sections": [],
+      "overview": "从仓库内的 SQL 脚本创建并检查 SQLite 测试数据库。"
+    },
+    "dev_tools/fixtures/capture_dal_golden.py": {
+      "sections": [],
+      "overview": "对测试图执行数据访问层读取，归一化标识和关系方向后保存基准快照。"
+    },
+    "dev_tools/fixtures/seed_fixtures.py": {
+      "sections": [],
+      "overview": "提供一次构建所有测试数据库的命令行入口。"
+    },
+    "dev_tools/fixtures/seed_graph_fixture.py": {
+      "sections": [],
+      "overview": "采集基准目录并手工填充术语、列属性、语义外键与分析对象作为测试数据。"
+    },
+    "dev_tools/fixtures/seed_local_postgres.py": {
+      "sections": [],
+      "overview": "为本地 Compose 的 PostgreSQL 创建演示数据库并载入样例数据。"
+    },
+    "dev_tools/fixtures/sql/README.md": {
+      "sections": [],
+      "overview": "说明演示数据库的来源、构建步骤及选用原因。"
+    },
+    "dev_tools/fixtures/sql/build_pagila.sh": {
+      "sections": [],
+      "overview": "从上游数据生成可复现的 Pagila 示例库脚本。"
+    },
+    "dev_tools/fixtures/sql/chinook.sql": {
+      "sections": [],
+      "overview": "定义音乐商店的专辑、曲目、客户和销售数据，供查询测试使用。"
+    },
+    "dev_tools/fixtures/sql/pagila.sql": {
+      "sections": [],
+      "overview": "创建影片租赁业务的关系表、视图和示例数据。"
+    },
+    "dev_tools/fixtures/sql/pagila_analytics.sql": {
+      "sections": [],
+      "overview": "在 analytics 模式建立带跨模式外键的影片分析数据，检验连接路径和数据域过滤。"
+    },
+    "dev_tools/fixtures/tests/__init__.py": {
+      "sections": [],
+      "overview": "标识开发工具中测试数据构建逻辑的测试包。"
+    },
+    "dev_tools/fixtures/tests/test_fixtures.py": {
+      "sections": [],
+      "overview": "检查 Chinook 和 Pagila 的外键、样例规模、视图等测试前提。"
+    },
+    "dev_tools/generate_backend_openapi.py": {
+      "sections": [],
+      "overview": "从 FastAPI 应用导出后端和采集服务的 OpenAPI 规范。"
+    },
+    "dev_tools/generate_frontend_feature_flags.py": {
+      "sections": [],
+      "overview": "根据 Python 功能开关定义生成前端 TypeScript 注册表。"
+    },
+    "dev_tools/generate_permission_resource.py": {
+      "sections": [],
+      "overview": "把共用的权限授予清单复制到后端 Python 包资源。"
+    },
+    "dev_tools/local_ingest.py": {
+      "sections": [],
+      "overview": "从本地 Compose 的 PostgreSQL 数据源采集目录并写入 pgvector。"
+    },
+    "dev_tools/release_helm_chart.py": {
+      "sections": [],
+      "overview": "检查镜像并打包 Helm Chart，发布到 NGC Chart 仓库。"
+    },
+    "dev_tools/setup_env.sh": {
+      "sections": [],
+      "overview": "用 Docker Compose 组织本地基础服务、后端及前端开发环境。"
+    },
+    "dev_tools/tests/__init__.py": {
+      "sections": [],
+      "overview": "标记开发工具测试包。"
+    },
+    "dev_tools/tests/test_generate_frontend_feature_flags.py": {
+      "sections": [],
+      "overview": "比对已提交的前端功能开关注册表和 Python 定义，防止两端漂移。"
+    },
+    "dev_tools/tests/test_licensing.py": {
+      "sections": [],
+      "overview": "检查源文件的 SPDX 许可头，并核对各镜像构建目录中的声明文件与仓库原件是否一致。"
+    },
+    "dev_tools/tests/test_packaging.py": {
+      "sections": [],
+      "overview": "构建 Python wheel 并验证其中包含运行时需要的权限资源。"
+    },
+    "dev_tools/tests/test_skill_claims.py": {
+      "sections": [],
+      "overview": "核验技能声明是否与产品实现一致。"
+    },
+    "docker-compose.kumo-catalog.yml": {
+      "sections": [],
+      "overview": "为 Compose 增加 Kumo Catalog 网关，由网关持有凭据并承担上游访问。"
+    },
+    "docs/architecture.md": {
+      "sections": [],
+      "overview": "说明目录、语义编译、查询和服务之间的数据流。"
+    },
+    "docs/authentication.md": {
+      "sections": [],
+      "overview": "说明登录、令牌和授权检查如何保护服务接口。"
+    },
+    "docs/connections.md": {
+      "sections": [],
+      "overview": "说明界面创建的连接、环境连接字符串和 Vault 凭据管理方式。"
+    },
+    "docs/conversation-api.md": {
+      "sections": [],
+      "overview": "说明通过网关提问、解析 SSE 响应流与管理会话的接口及信任边界。"
+    },
+    "docs/conversation-retrieval-plan.md": {
+      "sections": [],
+      "overview": "记录面向对话内容的检索设计与实现计划。"
+    },
+    "docs/investigate/nvidia-auto-ontology-architecture.md": {
+      "sections": [],
+      "overview": "从本体模型、编译、治理和查询四个角度分析 Auto Ontology 的实现与局限。"
+    },
+    "docs/mcp.md": {
+      "sections": [],
+      "overview": "说明 MCP 客户端如何接入服务和使用只读工具。"
+    },
+    "docs/openapi/README.md": {
+      "sections": [],
+      "overview": "说明网关、后端及摄取接口契约的区别与再生成流程。"
+    },
+    "docs/openapi/auto-ontology-api.json": {
+      "sections": [],
+      "overview": "公开 Next.js 网关的操作、权限和请求响应结构，供外部客户端及 MCP 工具使用。"
+    },
+    "docs/openapi/backend.json": {
+      "sections": [],
+      "overview": "记录后端 FastAPI 服务的请求和响应结构。"
+    },
+    "docs/openapi/ingestion.json": {
+      "sections": [],
+      "overview": "记录摄取任务、状态查询与调度管理接口。"
+    },
+    "frontend/.dockerignore": {
+      "sections": [],
+      "overview": "排除前端镜像构建不需要的文件。"
+    },
+    "frontend/.npmrc": {
+      "sections": [],
+      "overview": "配置前端默认 npm 仓库和两个 KUI 包作用域的专用仓库。"
+    },
+    "frontend/.prettierignore": {
+      "sections": [],
+      "overview": "从 Prettier 检查中排除生成文件、锁文件及需要逐字保留的许可声明。"
+    },
+    "frontend/.prettierrc.license": {
+      "sections": [],
+      "overview": "记录格式化配置的版权与许可证。"
+    },
+    "frontend/AGENTS.md": {
+      "sections": [],
+      "overview": "提示开发者在改动 Next.js 代码前核对项目使用的版本。"
+    },
+    "frontend/CLAUDE.md": {
+      "sections": [],
+      "overview": "记录前端组件、接口、权限和测试的维护约定。"
+    },
+    "frontend/CONTAINER_THIRD_PARTY_NOTICES.md": {
+      "sections": [],
+      "overview": "汇总前端容器包含的第三方软件许可。"
+    },
+    "frontend/Dockerfile": {
+      "sections": [],
+      "overview": "分阶段安装依赖、构建 Next.js 应用并准备运行环境。"
+    },
+    "frontend/OPEN_SOURCE_NOTICE": {
+      "sections": [],
+      "overview": "指明开源代码归档地址和获取源码的联系方式。"
+    },
+    "frontend/OPEN_SOURCE_NOTICE.license": {
+      "sections": [],
+      "overview": "记录前端开源声明的许可证。"
+    },
+    "frontend/README.md": {
+      "sections": [],
+      "overview": "介绍前端工程的安装和运行方式。"
+    },
+    "frontend/THIRD_PARTY_NOTICES.md": {
+      "sections": [],
+      "overview": "汇总前端第三方依赖的许可声明。"
+    },
+    "frontend/api/analyses.ts": {
+      "sections": [],
+      "overview": "封装自定义分析的列表、创建、更新、删除和验证请求。"
+    },
+    "frontend/api/analytics.ts": {
+      "sections": [],
+      "overview": "读取聊天代理在服务端记录的使用分析报表。"
+    },
+    "frontend/api/apiTokens.ts": {
+      "sections": [],
+      "overview": "请求列出、签发和撤销个人 API 令牌。"
+    },
+    "frontend/api/auth.ts": {
+      "sections": [],
+      "overview": "封装密码及 SSO 登录、OIDC 服务发现和提供方注册。"
+    },
+    "frontend/api/chat.ts": {
+      "sections": [],
+      "overview": "向后端发起流式聊天、重新接收事件或取消运行。"
+    },
+    "frontend/api/connections.ts": {
+      "sections": [],
+      "overview": "封装数据库连接配置、环境来源查询、测试及 SSO 联邦切换。"
+    },
+    "frontend/api/conversationUploads.ts": {
+      "sections": [],
+      "overview": "提交会话文件并查询摄入和建图状态，支持删除与重新构建。"
+    },
+    "frontend/api/conversations.ts": {
+      "sections": [],
+      "overview": "封装会话和消息请求并转换前后端字段命名。"
+    },
+    "frontend/api/datasources.ts": {
+      "sections": [],
+      "overview": "按数据库、模式和表合并重复请求，读取目录层级并更新节点。"
+    },
+    "frontend/api/exploration.ts": {
+      "sections": [],
+      "overview": "加载有节点数量上限的探索图并查询节点详情及关联路径。"
+    },
+    "frontend/api/groups.ts": {
+      "sections": [],
+      "overview": "读写用户组信息，区分保留原成员和整体替换成员。"
+    },
+    "frontend/api/invitations.ts": {
+      "sections": [],
+      "overview": "管理邀请的查询、创建、撤销和密码重置请求。"
+    },
+    "frontend/api/modelInterchange.ts": {
+      "sections": [],
+      "overview": "按指定范围导出模型文件并提交带格式选项的模型导入请求。"
+    },
+    "frontend/api/owners.ts": {
+      "sections": [],
+      "overview": "获取可分配的资产负责人目录。"
+    },
+    "frontend/api/pqlAnalyses.ts": {
+      "sections": [],
+      "overview": "封装 PQL 分析的查询、创建、修改和删除请求。"
+    },
+    "frontend/api/requests.ts": {
+      "sections": [],
+      "overview": "统一处理 Axios 请求、分页参数、服务端错误和文件响应。"
+    },
+    "frontend/api/rules.ts": {
+      "sections": [],
+      "overview": "按规则或标签名称查询规则，并提交规则变更。"
+    },
+    "frontend/api/search.ts": {
+      "sections": [],
+      "overview": "封装全局搜索及分类计数请求，将响应转换为前端可用的列表。"
+    },
+    "frontend/api/settings.ts": {
+      "sections": [],
+      "overview": "集中访问自定义提示、缩写、语义编译、PII 检测和查询超时等设置。"
+    },
+    "frontend/api/sqlAttributes.ts": {
+      "sections": [],
+      "overview": "验证、创建及维护 SQL 属性，并请求生成描述建议。"
+    },
+    "frontend/api/tags.ts": {
+      "sections": [],
+      "overview": "管理标签及其关联对象，支持按需解析创建者和修改者。"
+    },
+    "frontend/api/terms.ts": {
+      "sections": [],
+      "overview": "分页查询术语及属性统计，读取并更新术语和列属性。"
+    },
+    "frontend/api/types.ts": {
+      "sections": [],
+      "overview": "定义前端请求的分页、错误、目录列及节点更新响应结构。"
+    },
+    "frontend/api/users.ts": {
+      "sections": [],
+      "overview": "通过认证客户端查询并管理用户账号。"
+    },
+    "frontend/api/zones.ts": {
+      "sections": [],
+      "overview": "封装数据分区的列表、创建、修改、启停和删除请求。"
+    },
+    "frontend/app/.well-known/oauth-authorization-server/route.ts": {
+      "sections": [],
+      "overview": "发布 OAuth 授权服务器元数据供 MCP 客户端发现登录端点。"
+    },
+    "frontend/app/account/api-tokens/page.tsx": {
+      "sections": [],
+      "overview": "挂载个人 API 令牌管理界面。"
+    },
+    "frontend/app/account/layout.tsx": {
+      "sections": [],
+      "overview": "要求有效会话后开放个人账号页，允许只读用户自助管理令牌。"
+    },
+    "frontend/app/account/profile/ProfileView.tsx": {
+      "sections": [],
+      "overview": "展示并编辑当前用户的个人资料和头像。"
+    },
+    "frontend/app/account/profile/page.tsx": {
+      "sections": [],
+      "overview": "展示已登录用户的个人资料页。"
+    },
+    "frontend/app/account/profile/profile-photo.ts": {
+      "sections": [],
+      "overview": "限制头像文件大小并将图片转换为数据 URL。"
+    },
+    "frontend/app/admin/layout.tsx": {
+      "sections": [],
+      "overview": "在管理页提供用户和单点登录两个标签页，并标出当前选项。"
+    },
+    "frontend/app/analysis/layout.tsx": {
+      "sections": [],
+      "overview": "为分析管理路由设置页面信息及登录限制。"
+    },
+    "frontend/app/analysis/page.tsx": {
+      "sections": [],
+      "overview": "在服务端读取 SQL 及 PQL 分析开关并决定页面可用性。"
+    },
+    "frontend/app/analytics/layout.tsx": {
+      "sections": [],
+      "overview": "为分析页面设置浏览器标题并保留子页面内容。"
+    },
+    "frontend/app/analytics/page.tsx": {
+      "sections": [],
+      "overview": "限定使用统计页仅管理员可见，并将其他用户引回聊天页。"
+    },
+    "frontend/app/api/acronyms/[id]/openapi.ts": {
+      "sections": [],
+      "overview": "描述缩写词局部更新和删除操作的 OpenAPI 契约。"
+    },
+    "frontend/app/api/acronyms/[id]/route.ts": {
+      "sections": [],
+      "overview": "按提供字段局部更新缩写词或删除指定记录。"
+    },
+    "frontend/app/api/acronyms/openapi.ts": {
+      "sections": [],
+      "overview": "约定缩写词列表、名称查重和新建请求的接口格式。"
+    },
+    "frontend/app/api/acronyms/route.ts": {
+      "sections": [],
+      "overview": "列出缩写词、检查名称是否存在并支持添加新词。"
+    },
+    "frontend/app/api/analytics/openapi.ts": {
+      "sections": [],
+      "overview": "定义问答使用报表的数据行及查询响应结构。"
+    },
+    "frontend/app/api/analytics/route.ts": {
+      "sections": [],
+      "overview": "对有报表权限的用户返回固定时间窗口内的使用统计。"
+    },
+    "frontend/app/api/api-tokens/[id]/openapi.ts": {
+      "sections": [],
+      "overview": "描述撤销单个 API 令牌的接口参数和响应。"
+    },
+    "frontend/app/api/api-tokens/[id]/route.ts": {
+      "sections": [],
+      "overview": "撤销当前用户的指定 API 令牌，使后续调用立即失效。"
+    },
+    "frontend/app/api/api-tokens/openapi.ts": {
+      "sections": [],
+      "overview": "约定个人 API 令牌列表及新建时的响应字段。"
+    },
+    "frontend/app/api/api-tokens/route.ts": {
+      "sections": [],
+      "overview": "校验用户会话后列出或签发账号自身的 API 令牌。"
+    },
+    "frontend/app/api/auth/[...all]/openapi.ts": {
+      "sections": [],
+      "overview": "说明 Better Auth 托管的认证路由如何纳入接口文档。"
+    },
+    "frontend/app/api/auth/[...all]/route.ts": {
+      "sections": [],
+      "overview": "接入 Better Auth 路由，阻止绕过应用管理权限的插件令牌接口。"
+    },
+    "frontend/app/api/chat/cancel/openapi.ts": {
+      "sections": [],
+      "overview": "声明取消聊天请求的输入和返回状态。"
+    },
+    "frontend/app/api/chat/cancel/route.ts": {
+      "sections": [],
+      "overview": "向 FastAPI 转交用户对会话中正在运行任务的取消请求。"
+    },
+    "frontend/app/api/chat/completions/openapi.ts": {
+      "sections": [],
+      "overview": "描述聊天补全接口的请求格式和流式事件响应。"
+    },
+    "frontend/app/api/chat/watch/openapi.ts": {
+      "sections": [],
+      "overview": "声明重新接入现有聊天任务事件流的接口。"
+    },
+    "frontend/app/api/chat/watch/route.ts": {
+      "sections": [],
+      "overview": "允许浏览器重新连接正在执行的聊天任务并继续接收事件。"
+    },
+    "frontend/app/api/columns/[table_id]/route.ts": {
+      "sections": [],
+      "overview": "查询指定数据表包含的列。"
+    },
+    "frontend/app/api/configurations/distinct-value-probing/openapi.ts": {
+      "sections": [],
+      "overview": "为列去重值探查开关定义 OpenAPI 契约及复用的校验结构。"
+    },
+    "frontend/app/api/configurations/distinct-value-probing/route.ts": {
+      "sections": [],
+      "overview": "读写摄入服务使用的去重值探查开关。"
+    },
+    "frontend/app/api/configurations/feature-flags/openapi.ts": {
+      "sections": [],
+      "overview": "约定功能开关接口的 OpenAPI 操作及更新请求格式。"
+    },
+    "frontend/app/api/configurations/feature-flags/route.ts": {
+      "sections": [],
+      "overview": "列出已注册的功能开关，并允许管理员更新实例级配置。"
+    },
+    "frontend/app/api/configurations/pii-detection/openapi.ts": {
+      "sections": [],
+      "overview": "定义 PII 检测开关的 OpenAPI 格式及请求校验规则。"
+    },
+    "frontend/app/api/configurations/pii-detection/route.ts": {
+      "sections": [],
+      "overview": "读写摄入服务使用的个人信息检测开关。"
+    },
+    "frontend/app/api/configurations/semantic-compilation/openapi.ts": {
+      "sections": [],
+      "overview": "约定查询和启停语义编译的接口数据结构。"
+    },
+    "frontend/app/api/configurations/semantic-compilation/route.ts": {
+      "sections": [],
+      "overview": "读取或切换自动语义编译配置，在开启时触发编译。"
+    },
+    "frontend/app/api/configurations/sql-query-timeout/openapi.ts": {
+      "sections": [],
+      "overview": "定义 SQL 超时配置的 OpenAPI 接口及可接受值。"
+    },
+    "frontend/app/api/configurations/sql-query-timeout/route.ts": {
+      "sections": [],
+      "overview": "读取和设置 Text-to-SQL 执行阶段使用的超时时间。"
+    },
+    "frontend/app/api/configurations/visualization/openapi.ts": {
+      "sections": [],
+      "overview": "约定查询与切换结果可视化开关的接口结构。"
+    },
+    "frontend/app/api/configurations/visualization/route.ts": {
+      "sections": [],
+      "overview": "读写实例级查询结果可视化开关。"
+    },
+    "frontend/app/api/connections/[database_name]/route.ts": {
+      "sections": [],
+      "overview": "为管理员提供指定数据库连接的配置替换和删除操作。"
+    },
+    "frontend/app/api/connections/[database_name]/sso-federation/route.ts": {
+      "sections": [],
+      "overview": "切换连接是否使用当前登录用户的身份认证。"
+    },
+    "frontend/app/api/connections/env/route.ts": {
+      "sections": [],
+      "overview": "读取已遮蔽凭据的环境变量连接列表。"
+    },
+    "frontend/app/api/connections/route.ts": {
+      "sections": [],
+      "overview": "列出数据库连接并处理新建连接请求。"
+    },
+    "frontend/app/api/connections/source/route.ts": {
+      "sections": [],
+      "overview": "查询数据库连接配置是否来自环境变量。"
+    },
+    "frontend/app/api/connections/test/route.ts": {
+      "sections": [],
+      "overview": "测试数据库连接并为后续模式选择返回可用列表。"
+    },
+    "frontend/app/api/conversation-uploads/[upload_id]/rebuild/route.ts": {
+      "sections": [],
+      "overview": "请求重新构建已上传会话文件的知识图。"
+    },
+    "frontend/app/api/conversation-uploads/[upload_id]/route.ts": {
+      "sections": [],
+      "overview": "查询指定上传记录及其状态，支持删除该文件。"
+    },
+    "frontend/app/api/conversation-uploads/route.ts": {
+      "sections": [],
+      "overview": "列出会话文件，接收上传并发起摄入流程。"
+    },
+    "frontend/app/api/conversations/[id]/messages/openapi.ts": {
+      "sections": [],
+      "overview": "声明向已有会话追加消息的请求和响应格式。"
+    },
+    "frontend/app/api/conversations/[id]/messages/route.ts": {
+      "sections": [],
+      "overview": "检查会话归属后追加客户端记录的消息并刷新更新时间。"
+    },
+    "frontend/app/api/conversations/[id]/openapi.ts": {
+      "sections": [],
+      "overview": "定义单条会话的查看、修改和删除接口契约。"
+    },
+    "frontend/app/api/conversations/[id]/route.ts": {
+      "sections": [],
+      "overview": "按调用用户归属读取、修改或删除指定会话。"
+    },
+    "frontend/app/api/conversations/openapi.ts": {
+      "sections": [],
+      "overview": "定义当前用户会话列表和新建会话的接口契约。"
+    },
+    "frontend/app/api/conversations/route.ts": {
+      "sections": [],
+      "overview": "列出当前用户的会话并支持创建新会话。"
+    },
+    "frontend/app/api/custom-analyses/[analysis_id]/route.ts": {
+      "sections": [],
+      "overview": "为有管理权限的用户修改或删除指定自定义分析。"
+    },
+    "frontend/app/api/custom-analyses/route.ts": {
+      "sections": [],
+      "overview": "列出自定义分析并校验新增操作的管理权限。"
+    },
+    "frontend/app/api/custom-analyses/validate/route.ts": {
+      "sections": [],
+      "overview": "在保存前为获授权的用户验证自定义分析 SQL。"
+    },
+    "frontend/app/api/custom-prompts/[id]/openapi.ts": {
+      "sections": [],
+      "overview": "描述读取、修改和删除单个自定义提示的接口。"
+    },
+    "frontend/app/api/custom-prompts/[id]/route.ts": {
+      "sections": [],
+      "overview": "读取指定自定义提示，支持修改正文和删除。"
+    },
+    "frontend/app/api/custom-prompts/openapi.ts": {
+      "sections": [],
+      "overview": "声明自定义提示列表及新增操作的输入输出结构。"
+    },
+    "frontend/app/api/custom-prompts/route.ts": {
+      "sections": [],
+      "overview": "列出实例级提示覆盖项并创建新的自定义提示。"
+    },
+    "frontend/app/api/datasources/dbs/route.ts": {
+      "sections": [],
+      "overview": "返回目录中的数据库列表。"
+    },
+    "frontend/app/api/exploration/column-attributes/[attr_id]/details/route.ts": {
+      "sections": [],
+      "overview": "查询列属性所属的业务术语以展开语义图。"
+    },
+    "frontend/app/api/exploration/columns/[column_id]/details/route.ts": {
+      "sections": [],
+      "overview": "查询物理列映射的列属性以展开节点。"
+    },
+    "frontend/app/api/exploration/edges/route.ts": {
+      "sections": [],
+      "overview": "读取由共享 SQL 或外键建立的表间关系。"
+    },
+    "frontend/app/api/exploration/graph/route.ts": {
+      "sections": [],
+      "overview": "获取物理数据图的节点和连线。"
+    },
+    "frontend/app/api/exploration/nodes/[node_id]/relationships/route.ts": {
+      "sections": [],
+      "overview": "分页获取探索图中与目标节点关联的对象。"
+    },
+    "frontend/app/api/exploration/semantic-graph/route.ts": {
+      "sections": [],
+      "overview": "获取语义层图谱的节点和连线。"
+    },
+    "frontend/app/api/exploration/sql-attributes/[attr_id]/details/route.ts": {
+      "sections": [],
+      "overview": "查询 SQL 属性对应的查询语句及所属术语。"
+    },
+    "frontend/app/api/exploration/sql/[sql_id]/details/route.ts": {
+      "sections": [],
+      "overview": "展开 SQL 节点关联的分析、列、表及 SQL 属性。"
+    },
+    "frontend/app/api/exploration/tables/[table_id]/details/route.ts": {
+      "sections": [],
+      "overview": "获取表关联的 SQL 和术语等详情。"
+    },
+    "frontend/app/api/exploration/tables/zones/route.ts": {
+      "sections": [],
+      "overview": "返回表标识到所属数据分区列表的映射。"
+    },
+    "frontend/app/api/exploration/terms/[term_id]/details/route.ts": {
+      "sections": [],
+      "overview": "读取与术语相连的表供图谱展开。"
+    },
+    "frontend/app/api/exploration/terms/[term_id]/path/[other_term_id]/route.ts": {
+      "sections": [],
+      "overview": "获取两个术语之间的真实关联路径供图中高亮。"
+    },
+    "frontend/app/api/groups/[group_id]/route.ts": {
+      "sections": [],
+      "overview": "查询指定用户组、编辑资料或替换成员，并支持删除。"
+    },
+    "frontend/app/api/groups/route.ts": {
+      "sections": [],
+      "overview": "限制管理员查询包含成员的用户组列表及创建新组。"
+    },
+    "frontend/app/api/health/openapi.ts": {
+      "sections": [],
+      "overview": "约定前端存活和就绪探测的响应状态。"
+    },
+    "frontend/app/api/health/route.ts": {
+      "sections": [],
+      "overview": "提供无需认证的 Next.js 就绪检查，探测 PostgreSQL 可用性。"
+    },
+    "frontend/app/api/invitations/[token]/accept/openapi.ts": {
+      "sections": [],
+      "overview": "描述以邀请令牌设置密码并接受邀请的接口。"
+    },
+    "frontend/app/api/invitations/[token]/accept/route.ts": {
+      "sections": [],
+      "overview": "使用邀请令牌创建新账号或重置现有账号密码。"
+    },
+    "frontend/app/api/invitations/[token]/openapi.ts": {
+      "sections": [],
+      "overview": "声明撤销未使用邀请的接口契约。"
+    },
+    "frontend/app/api/invitations/[token]/route.ts": {
+      "sections": [],
+      "overview": "永久撤销尚未使用的邀请链接。"
+    },
+    "frontend/app/api/invitations/openapi.ts": {
+      "sections": [],
+      "overview": "定义邀请列表与创建邀请的参数及响应结构。"
+    },
+    "frontend/app/api/invitations/reset/openapi.ts": {
+      "sections": [],
+      "overview": "约定签发密码重置邀请的请求和返回格式。"
+    },
+    "frontend/app/api/invitations/reset/route.ts": {
+      "sections": [],
+      "overview": "为已有用户生成绑定账号的密码重置邀请。"
+    },
+    "frontend/app/api/invitations/route.ts": {
+      "sections": [],
+      "overview": "列出尚未使用的邀请并签发新邀请。"
+    },
+    "frontend/app/api/model/export/route.ts": {
+      "sections": [],
+      "overview": "为管理员导出包含目录与语义层的模型文件。"
+    },
+    "frontend/app/api/model/import/route.ts": {
+      "sections": [],
+      "overview": "接收原生或 Apache Ossie 模型并转交后端应用到目录和语义层。"
+    },
+    "frontend/app/api/nodes/[node_id]/route.ts": {
+      "sections": [],
+      "overview": "转发目录节点的可编辑属性变更，供后端按角色或归属授权。"
+    },
+    "frontend/app/api/owners/route.ts": {
+      "sections": [],
+      "overview": "列出可作为资产负责人的用户和用户组。"
+    },
+    "frontend/app/api/pql-analyses/[analysis_id]/route.ts": {
+      "sections": [],
+      "overview": "为具备管理权限的用户修改或删除 PQL 分析。"
+    },
+    "frontend/app/api/pql-analyses/route.ts": {
+      "sections": [],
+      "overview": "列出 PQL 分析并限制创建操作的权限。"
+    },
+    "frontend/app/api/question-entity-coverage/route.ts": {
+      "sections": [],
+      "overview": "评估自由文本问题中实体被现有语义层覆盖的程度。"
+    },
+    "frontend/app/api/rules/[rule_id]/route.ts": {
+      "sections": [],
+      "overview": "重命名自动打标规则或按指定策略删除规则。"
+    },
+    "frontend/app/api/rules/route.ts": {
+      "sections": [],
+      "overview": "为有管理权限的用户列出和创建自动打标规则。"
+    },
+    "frontend/app/api/schemas/[db_id]/route.ts": {
+      "sections": [],
+      "overview": "列出指定数据库下的模式。"
+    },
+    "frontend/app/api/search/global-search/count/route.ts": {
+      "sections": [],
+      "overview": "按对象类别统计全局搜索命中数。"
+    },
+    "frontend/app/api/search/global-search/route.ts": {
+      "sections": [],
+      "overview": "转发全局搜索条件并返回匹配的资产列表。"
+    },
+    "frontend/app/api/semantic-compilation/reset/route.ts": {
+      "sections": [],
+      "overview": "按数据库或全局范围重置已编译的语义层。"
+    },
+    "frontend/app/api/semantic-compilation/status/route.ts": {
+      "sections": [],
+      "overview": "检查语义层是否已生成术语，供聊天页面判断就绪状态。"
+    },
+    "frontend/app/api/sql-attributes/[attr_id]/description-suggestion/route.ts": {
+      "sections": [],
+      "overview": "为有编辑权限的用户请求模型生成 SQL 属性描述建议。"
+    },
+    "frontend/app/api/sql-attributes/[attr_id]/route.ts": {
+      "sections": [],
+      "overview": "提供指定 SQL 属性的详情、更新与删除操作，补充创建和修改账号。"
+    },
+    "frontend/app/api/sql-attributes/route.ts": {
+      "sections": [],
+      "overview": "检查目录编辑权限后转发 SQL 属性创建请求。"
+    },
+    "frontend/app/api/sql-attributes/validate/route.ts": {
+      "sections": [],
+      "overview": "在不保存的情况下校验 SQL 属性表达式。"
+    },
+    "frontend/app/api/sso-discovery/openapi.ts": {
+      "sections": [],
+      "overview": "描述服务端 OIDC 发现请求和返回端点的结构。"
+    },
+    "frontend/app/api/sso-discovery/route.ts": {
+      "sections": [],
+      "overview": "代管理员读取 OIDC 发现文档并返回 SSO 配置端点。"
+    },
+    "frontend/app/api/sso-providers/openapi.ts": {
+      "sections": [],
+      "overview": "定义登录页读取公开 SSO 提供方的响应结构。"
+    },
+    "frontend/app/api/sso-providers/route.ts": {
+      "sections": [],
+      "overview": "公开不含凭据的 SSO 提供方列表供登录页选择。"
+    },
+    "frontend/app/api/tables/[schema_id]/route.ts": {
+      "sections": [],
+      "overview": "查询指定模式下的表。"
+    },
+    "frontend/app/api/tags/[tag_id]/openapi.ts": {
+      "sections": [],
+      "overview": "声明单个标签的读取、修改和删除接口。"
+    },
+    "frontend/app/api/tags/[tag_id]/route.ts": {
+      "sections": [],
+      "overview": "查询单个标签，支持修改其信息或删除标签。"
+    },
+    "frontend/app/api/tags/[tag_id]/targets/[target_type]/[item_id]/route.ts": {
+      "sections": [],
+      "overview": "解除标签与指定类型资产的关联。"
+    },
+    "frontend/app/api/tags/[tag_id]/targets/route.ts": {
+      "sections": [],
+      "overview": "分页查询标签覆盖的对象并按权限绑定新目标。"
+    },
+    "frontend/app/api/tags/openapi.ts": {
+      "sections": [],
+      "overview": "声明标签列表和创建标签的接口格式。"
+    },
+    "frontend/app/api/tags/route.ts": {
+      "sections": [],
+      "overview": "查询标签词表，支持创建标签和按需解析作者。"
+    },
+    "frontend/app/api/terms/[term_id]/column-attributes/[attr_id]/route.ts": {
+      "sections": [],
+      "overview": "更新术语下指定列属性的可编辑字段。"
+    },
+    "frontend/app/api/terms/[term_id]/column-attributes/route.ts": {
+      "sections": [],
+      "overview": "列出某个术语下的列属性。"
+    },
+    "frontend/app/api/terms/[term_id]/route.ts": {
+      "sections": [],
+      "overview": "读取和修改指定术语的业务定义及治理信息。"
+    },
+    "frontend/app/api/terms/[term_id]/sql-attributes/route.ts": {
+      "sections": [],
+      "overview": "列出某个术语下的 SQL 属性。"
+    },
+    "frontend/app/api/terms/route.ts": {
+      "sections": [],
+      "overview": "代理术语分页查询并返回各张卡片所需的分类统计。"
+    },
+    "frontend/app/api/users/[user_id]/photo/route.ts": {
+      "sections": [],
+      "overview": "根据用户 ID 读取头像并以图片响应返回。"
+    },
+    "frontend/app/api/zones/[zone_id]/route.ts": {
+      "sections": [],
+      "overview": "查询指定分区并为管理员提供更新或删除入口。"
+    },
+    "frontend/app/api/zones/[zone_id]/status/route.ts": {
+      "sections": [],
+      "overview": "允许管理员启用或停用数据分区。"
+    },
+    "frontend/app/api/zones/route.ts": {
+      "sections": [],
+      "overview": "列出数据分区并为管理员提供新建操作。"
+    },
+    "frontend/app/chat/layout.tsx": {
+      "sections": [],
+      "overview": "在渲染聊天布局前检查会话，失效时引导用户登录。"
+    },
+    "frontend/app/chat/page.tsx": {
+      "sections": [],
+      "overview": "在 Suspense 边界下渲染聊天视图并用骨架预留会话布局。"
+    },
+    "frontend/app/data/layout.tsx": {
+      "sections": [],
+      "overview": "为数据目录路由设置页面信息并检查登录状态。"
+    },
+    "frontend/app/data/page.tsx": {
+      "sections": [],
+      "overview": "挂载数据目录工作区，借助 Suspense 在内容加载期间显示骨架屏。"
+    },
+    "frontend/app/discovery/layout.tsx": {
+      "sections": [],
+      "overview": "在资产发现页布局中设置页面信息和用户访问限制。"
+    },
+    "frontend/app/discovery/page.tsx": {
+      "sections": [],
+      "overview": "将顶部搜索栏传入的查询词交给资产发现视图。"
+    },
+    "frontend/app/exploration/page.tsx": {
+      "sections": [],
+      "overview": "在 Suspense 边界内挂载探索视图和加载占位。"
+    },
+    "frontend/app/globals.css": {
+      "sections": [],
+      "overview": "引入 Tailwind，并按页面的亮暗主题切换全局配色和组件样式。"
+    },
+    "frontend/app/invite/[token]/InviteSetPassword.tsx": {
+      "sections": [],
+      "overview": "收集受邀用户设置的密码并提交邀请令牌。"
+    },
+    "frontend/app/invite/[token]/page.tsx": {
+      "sections": [],
+      "overview": "核验邀请链接并显示设置密码表单或无效提示。"
+    },
+    "frontend/app/layout.tsx": {
+      "sections": [],
+      "overview": "初始化应用级主题、导航和查询上下文，预取跨页面共享数据。"
+    },
+    "frontend/app/login/page.tsx": {
+      "sections": [],
+      "overview": "处理登录表单及登录成功后恢复 OAuth 授权的流程。"
+    },
+    "frontend/app/oauth/OauthStatus.tsx": {
+      "sections": [],
+      "overview": "统一呈现 OAuth 授权流程中的状态信息。"
+    },
+    "frontend/app/oauth/consent/page.tsx": {
+      "sections": [],
+      "overview": "让用户确认或拒绝 OAuth 客户端的授权申请。"
+    },
+    "frontend/app/oauth/handoff/page.tsx": {
+      "sections": [],
+      "overview": "校验 OAuth 交接目标，只向本机回环地址传递回调。"
+    },
+    "frontend/app/page.tsx": {
+      "sections": [],
+      "overview": "把首页访问重定向到对话页面。"
+    },
+    "frontend/app/settings/connections/page.tsx": {
+      "sections": [],
+      "overview": "挂载数据库连接设置页面。"
+    },
+    "frontend/app/settings/file-management/FileManagementView.tsx": {
+      "sections": [],
+      "overview": "按范围和状态筛选会话文件，管理上传、重建及删除结果。"
+    },
+    "frontend/app/settings/file-management/FileUploadModal.tsx": {
+      "sections": [],
+      "overview": "在弹窗中选择会话文件并提交上传。"
+    },
+    "frontend/app/settings/file-management/files.ts": {
+      "sections": [],
+      "overview": "格式化文件大小、上传者、可见范围和状态，判断能否重建图。"
+    },
+    "frontend/app/settings/file-management/page.tsx": {
+      "sections": [],
+      "overview": "挂载会话文件管理界面。"
+    },
+    "frontend/app/settings/groups/GroupsManager.tsx": {
+      "sections": [],
+      "overview": "协调用户组管理界面的查询和编辑交互。"
+    },
+    "frontend/app/settings/groups/GroupsSection.tsx": {
+      "sections": [],
+      "overview": "在设置页列出和维护用户组。"
+    },
+    "frontend/app/settings/groups/page.tsx": {
+      "sections": [],
+      "overview": "提供管理员访问用户组管理的页面入口。"
+    },
+    "frontend/app/settings/import-export/ImportExportView.tsx": {
+      "sections": [],
+      "overview": "在界面中选择模型范围与格式并处理导入导出结果。"
+    },
+    "frontend/app/settings/import-export/page.tsx": {
+      "sections": [],
+      "overview": "挂载语义模型导入导出视图。"
+    },
+    "frontend/app/settings/layout.tsx": {
+      "sections": [],
+      "overview": "在服务端统一限制设置页面仅限管理员访问。"
+    },
+    "frontend/app/settings/management/ManagementForm.tsx": {
+      "sections": [],
+      "overview": "按功能分组管理实例开关、语义编译和 SQL 查询超时。"
+    },
+    "frontend/app/settings/management/SemanticCompilationPanel.tsx": {
+      "sections": [],
+      "overview": "展示语义编译的当前进度、历史结果及重置操作。"
+    },
+    "frontend/app/settings/management/SqlQueryTimeoutCard.tsx": {
+      "sections": [],
+      "overview": "编辑 SQL 查询的执行超时设置。"
+    },
+    "frontend/app/settings/management/page.tsx": {
+      "sections": [],
+      "overview": "在服务端预取实例开关、超时值和连接状态再渲染管理表单。"
+    },
+    "frontend/app/settings/page.tsx": {
+      "sections": [],
+      "overview": "将设置入口重定向到连接管理页面。"
+    },
+    "frontend/app/settings/rules/RuleAuthor.tsx": {
+      "sections": [],
+      "overview": "显示规则关联账号的名称和头像。"
+    },
+    "frontend/app/settings/rules/RuleInformationModal.tsx": {
+      "sections": [],
+      "overview": "用弹窗解释规则适用范围、关联标签和修改记录。"
+    },
+    "frontend/app/settings/rules/page.tsx": {
+      "sections": [],
+      "overview": "支持搜索、分页查看和重命名规则，并在删除时选择如何处理既有标签。"
+    },
+    "frontend/app/settings/semantic-input/page.tsx": {
+      "sections": [],
+      "overview": "维护编译使用的缩写词与自定义提示，检查名称冲突。"
+    },
+    "frontend/app/settings/sso/SsoConfigForm.tsx": {
+      "sections": [],
+      "overview": "编辑单点登录提供方的配置。"
+    },
+    "frontend/app/settings/sso/page.tsx": {
+      "sections": [],
+      "overview": "读取已注册的 SSO 提供方并初始化管理员配置表单。"
+    },
+    "frontend/app/settings/tags/TagDetailView.tsx": {
+      "sections": [],
+      "overview": "分页查看标签关联的资产、标记者及解绑操作。"
+    },
+    "frontend/app/settings/tags/TagsSettingsView.tsx": {
+      "sections": [],
+      "overview": "管理标签词表的搜索、排序和详情切换。"
+    },
+    "frontend/app/settings/tags/page.tsx": {
+      "sections": [],
+      "overview": "用 Suspense 包装标签管理视图，支持通过焦点参数打开详情。"
+    },
+    "frontend/app/settings/tags/tag-item-path.ts": {
+      "sections": [],
+      "overview": "根据被标记对象的类型构建指向其目录或属性详情的链接。"
+    },
+    "frontend/app/settings/tags/tags-path.ts": {
+      "sections": [],
+      "overview": "约定标签管理页的焦点参数、详情地址和分页布局尺寸。"
+    },
+    "frontend/app/settings/themes/ThemesView.tsx": {
+      "sections": [],
+      "overview": "预览主题明暗效果并切换界面配色。"
+    },
+    "frontend/app/settings/themes/page.tsx": {
+      "sections": [],
+      "overview": "提供主题偏好设置的页面入口。"
+    },
+    "frontend/app/settings/users/EditUserModal.tsx": {
+      "sections": [],
+      "overview": "在弹窗中修改用户信息及角色。"
+    },
+    "frontend/app/settings/users/InviteUserModal.tsx": {
+      "sections": [],
+      "overview": "收集受邀用户信息并发起邀请。"
+    },
+    "frontend/app/settings/users/UsersManager.tsx": {
+      "sections": [],
+      "overview": "统一管理用户列表、邀请及用户编辑操作。"
+    },
+    "frontend/app/settings/users/page.tsx": {
+      "sections": [],
+      "overview": "为管理员展示用户及邀请管理界面。"
+    },
+    "frontend/app/settings/zones/page.tsx": {
+      "sections": [],
+      "overview": "为数据分区配置名称、颜色和数据库、模式或表的选择范围。"
+    },
+    "frontend/app/terms/page.tsx": {
+      "sections": [],
+      "overview": "加载术语列表，并在异步等待期间展示占位内容。"
+    },
+    "frontend/assets/images/placeholders.tsx": {
+      "sections": [],
+      "overview": "提供缺少连接、规则、术语及搜索无结果时的占位插图。"
+    },
+    "frontend/auth/access.json": {
+      "sections": [],
+      "overview": "分别列出管理员与查看者可操作的资源及其读写和管理权限。"
+    },
+    "frontend/auth/api-token.ts": {
+      "sections": [],
+      "overview": "从请求中提取平台签发的 API 令牌并校验所属账号。"
+    },
+    "frontend/auth/auth-access.ts": {
+      "sections": [],
+      "overview": "定义 Better Auth 的资源操作权限和各角色授权范围。"
+    },
+    "frontend/auth/auth-client.ts": {
+      "sections": [],
+      "overview": "初始化浏览器端认证客户端，公开登录、退出及会话 Hook。"
+    },
+    "frontend/auth/auth-guards.ts": {
+      "sections": [],
+      "overview": "在服务端读取当前会话并强制执行登录或管理员限制。"
+    },
+    "frontend/auth/auth.ts": {
+      "sections": [],
+      "overview": "配置 Better Auth、Prisma 和认证插件，保护最后一个管理员账号。"
+    },
+    "frontend/auth/bearer.ts": {
+      "sections": [],
+      "overview": "校验服务间请求携带的 Bearer 令牌。"
+    },
+    "frontend/auth/exact-admin.ts": {
+      "sections": [],
+      "overview": "检查持久化角色值并识别会移除最后一个独立管理员的操作。"
+    },
+    "frontend/auth/oauth-loopback.ts": {
+      "sections": [],
+      "overview": "检查桌面 MCP 客户端回调地址，处理 OAuth 回环交接及重定向。"
+    },
+    "frontend/auth/oauth-token.ts": {
+      "sections": [],
+      "overview": "提取并校验本应用签发的 OAuth 访问令牌。"
+    },
+    "frontend/auth/permissions.ts": {
+      "sections": [],
+      "overview": "依据角色在内存中检查请求操作所需的权限。"
+    },
+    "frontend/auth/proxy-backend.ts": {
+      "sections": [],
+      "overview": "将已鉴权的请求转发到 FastAPI，保留请求方法、路径、参数和正文。"
+    },
+    "frontend/auth/resolve-user.ts": {
+      "sections": [],
+      "overview": "按优先级从浏览器会话、API 令牌或 Bearer 凭据解析调用用户。"
+    },
+    "frontend/auth/seed-admin.ts": {
+      "sections": [],
+      "overview": "幂等初始化由环境配置指定的管理员账号及登录凭据。"
+    },
+    "frontend/auth/sso-token.ts": {
+      "sections": [],
+      "overview": "为连接身份联邦选择有效的用户令牌，必要时刷新 OIDC 令牌。"
+    },
+    "frontend/auth/with-auth.ts": {
+      "sections": [],
+      "overview": "为公开路由与受保护路由提供包装器，区分未登录和权限不足。"
+    },
+    "frontend/common/AppTopBar.tsx": {
+      "sections": [],
+      "overview": "组织顶部导航并识别连续点击标志触发的彩屑与小游戏。"
+    },
+    "frontend/common/BackPanelLayout.tsx": {
+      "sections": [],
+      "overview": "为可折叠面板提供布局及展开收起按钮。"
+    },
+    "frontend/common/Breadcrumbs.tsx": {
+      "sections": [],
+      "overview": "按页面层级显示导航路径及对应的图标。"
+    },
+    "frontend/common/Button/Button.tsx": {
+      "sections": [],
+      "overview": "提供可配置主题、尺寸及交互状态的通用按钮。"
+    },
+    "frontend/common/Button/CopyButton.tsx": {
+      "sections": [],
+      "overview": "将文本复制到剪贴板并反馈操作状态。"
+    },
+    "frontend/common/Button/SelectButton.tsx": {
+      "sections": [],
+      "overview": "按当前选中状态切换按钮样式。"
+    },
+    "frontend/common/Button/index.ts": {
+      "sections": [],
+      "overview": "公开通用、复制及选择按钮和对应的属性类型。"
+    },
+    "frontend/common/CertificationBadge.tsx": {
+      "sections": [],
+      "overview": "将认证状态映射为标签文字、文件图标和徽标。"
+    },
+    "frontend/common/CertificationSelect.tsx": {
+      "sections": [],
+      "overview": "在可用的认证状态间选择并提交变更。"
+    },
+    "frontend/common/CertifyAllMenu.tsx": {
+      "sections": [],
+      "overview": "将同一认证状态应用到全部有权限的行，等待保存并反馈结果。"
+    },
+    "frontend/common/Checkbox/Checkbox.tsx": {
+      "sections": [],
+      "overview": "提供可复用的复选框控件。"
+    },
+    "frontend/common/Checkbox/index.ts": {
+      "sections": [],
+      "overview": "导出复选框组件及其属性约束。"
+    },
+    "frontend/common/DataTreeSelect/DataTreeSelect.tsx": {
+      "sections": [],
+      "overview": "处理数据库、模式和表的层级多选、部分选中与延迟加载。"
+    },
+    "frontend/common/DataTreeSelect/index.ts": {
+      "sections": [],
+      "overview": "导出目录树选择器及其属性类型。"
+    },
+    "frontend/common/DetailLinkButton.tsx": {
+      "sections": [],
+      "overview": "为详情页面提供统一的链接按钮。"
+    },
+    "frontend/common/EllipsisTooltip.tsx": {
+      "sections": [],
+      "overview": "检测实际被截断的文本并显示完整内容提示。"
+    },
+    "frontend/common/EmptyState/EmptyState.tsx": {
+      "sections": [],
+      "overview": "按空状态类型展示提示信息和后续操作。"
+    },
+    "frontend/common/EmptyState/NoResults.tsx": {
+      "sections": [],
+      "overview": "在搜索没有匹配项时展示空状态。"
+    },
+    "frontend/common/EmptyState/index.ts": {
+      "sections": [],
+      "overview": "公开空状态、无结果视图和操作类型。"
+    },
+    "frontend/common/FileUpload/FileUpload.tsx": {
+      "sections": [],
+      "overview": "封装文件选择与上传输入交互。"
+    },
+    "frontend/common/FileUpload/index.ts": {
+      "sections": [],
+      "overview": "导出文件上传组件及其属性类型。"
+    },
+    "frontend/common/FilterMenu.tsx": {
+      "sections": [],
+      "overview": "将多组筛选项组织为可搜索的下拉菜单和已选条件标签。"
+    },
+    "frontend/common/GlobalSearch.tsx": {
+      "sections": [],
+      "overview": "在全局搜索对话框中按分类查询并展示有限数量的命中项。"
+    },
+    "frontend/common/GlobalSearchResults.tsx": {
+      "sections": [],
+      "overview": "生成搜索结果的详情链接、认证标识及列表加载占位。"
+    },
+    "frontend/common/GlobalSearchTabs.tsx": {
+      "sections": [],
+      "overview": "按对象类型显示搜索结果计数并汇总全部分类。"
+    },
+    "frontend/common/HeaderIcon.tsx": {
+      "sections": [],
+      "overview": "为页头提供统一样式的图标入口。"
+    },
+    "frontend/common/HighlightedMatch.tsx": {
+      "sections": [],
+      "overview": "在文本中突出显示匹配搜索词的片段。"
+    },
+    "frontend/common/HighlightedSql.tsx": {
+      "sections": [],
+      "overview": "对 SQL 语句分词并按语法类别着色。"
+    },
+    "frontend/common/Hint.tsx": {
+      "sections": [],
+      "overview": "为界面操作提供简短的悬浮说明。"
+    },
+    "frontend/common/InfiniteScroll.tsx": {
+      "sections": [],
+      "overview": "在滚动接近列表末端时触发后续数据加载。"
+    },
+    "frontend/common/InfoHint.tsx": {
+      "sections": [],
+      "overview": "通过信息图标提供补充说明。"
+    },
+    "frontend/common/Input/DatePicker.tsx": {
+      "sections": [],
+      "overview": "为表单提供日期选择控件。"
+    },
+    "frontend/common/Input/Dropdown.tsx": {
+      "sections": [],
+      "overview": "在下拉面板中展示和选择候选值。"
+    },
+    "frontend/common/Input/Select.tsx": {
+      "sections": [],
+      "overview": "将原生选择框包装为统一表单样式。"
+    },
+    "frontend/common/Input/TextInput.tsx": {
+      "sections": [],
+      "overview": "封装单行文本输入及其字段状态。"
+    },
+    "frontend/common/Input/Textarea.tsx": {
+      "sections": [],
+      "overview": "为多行编辑提供统一的表单控件。"
+    },
+    "frontend/common/Input/fieldStyles.ts": {
+      "sections": [],
+      "overview": "统一定义表单控件的边框、尺寸和标签样式。"
+    },
+    "frontend/common/Input/index.ts": {
+      "sections": [],
+      "overview": "集中导出输入框、下拉菜单和选择控件及其属性类型。"
+    },
+    "frontend/common/InputsSearch.tsx": {
+      "sections": [],
+      "overview": "提供面向列表筛选的搜索输入框。"
+    },
+    "frontend/common/LogoGame.tsx": {
+      "sections": [],
+      "overview": "实现通过连续点击产品标志启动的方块堆叠小游戏。"
+    },
+    "frontend/common/MembersSelect.tsx": {
+      "sections": [],
+      "overview": "从用户列表中选择组成员。"
+    },
+    "frontend/common/MenuAllRow.tsx": {
+      "sections": [],
+      "overview": "为多选菜单提供切换全部选项的行。"
+    },
+    "frontend/common/NavRail.tsx": {
+      "sections": [],
+      "overview": "依据当前路由及用户权限展示主导航入口。"
+    },
+    "frontend/common/OwnerLabel.tsx": {
+      "sections": [],
+      "overview": "展示负责人头像、姓名或首字母占位。"
+    },
+    "frontend/common/OwnersSelect.tsx": {
+      "sections": [],
+      "overview": "在用户和用户组中选择资产负责人。"
+    },
+    "frontend/common/PageTitle.tsx": {
+      "sections": [],
+      "overview": "统一页面标题的显示样式。"
+    },
+    "frontend/common/Popover.tsx": {
+      "sections": [],
+      "overview": "相对触发元素定位浮层，并按打开顺序处理嵌套浮层的退出事件。"
+    },
+    "frontend/common/PopoverMenu.tsx": {
+      "sections": [],
+      "overview": "将可执行菜单项组织到弹出面板。"
+    },
+    "frontend/common/ProgressBar/ProgressBar.tsx": {
+      "sections": [],
+      "overview": "为已知百分比或未知耗时的任务显示带无障碍标签的进度条。"
+    },
+    "frontend/common/ProgressBar/index.ts": {
+      "sections": [],
+      "overview": "统一导出进度条组件。"
+    },
+    "frontend/common/PropertyRow.tsx": {
+      "sections": [],
+      "overview": "按名称和值展示一行对象属性。"
+    },
+    "frontend/common/Radio/Radio.tsx": {
+      "sections": [],
+      "overview": "渲染单选项及其选中状态。"
+    },
+    "frontend/common/Radio/index.ts": {
+      "sections": [],
+      "overview": "公开单选控件及其属性类型。"
+    },
+    "frontend/common/RuleTagPopover.tsx": {
+      "sections": [],
+      "overview": "从搜索结果创建打标规则，提示匹配范围上限和不可打标对象。"
+    },
+    "frontend/common/SectionTitleWithInfo.tsx": {
+      "sections": [],
+      "overview": "将分区标题与解释信息的提示入口组合显示。"
+    },
+    "frontend/common/SidePanel.tsx": {
+      "sections": [],
+      "overview": "在详情侧栏集中编辑负责人和标签，展示活动信息。"
+    },
+    "frontend/common/SidePanelLayout.tsx": {
+      "sections": [],
+      "overview": "为主内容和侧栏提供统一的页面布局。"
+    },
+    "frontend/common/SinglePageComposer.tsx": {
+      "sections": [],
+      "overview": "按分区描述组装实体详情页，协调字段编辑、关联项和批量认证。"
+    },
+    "frontend/common/SinglePageView.tsx": {
+      "sections": [],
+      "overview": "根据树焦点和数据加载状态切换详情内容及骨架占位。"
+    },
+    "frontend/common/Skeleton.tsx": {
+      "sections": [],
+      "overview": "提供卡片、表格、详情和 SQL 等多种加载骨架。"
+    },
+    "frontend/common/SortMenu.tsx": {
+      "sections": [],
+      "overview": "为工具栏提供排序字段和顺序选择。"
+    },
+    "frontend/common/Spinner.tsx": {
+      "sections": [],
+      "overview": "提供通用等待动画与产品加载指示器。"
+    },
+    "frontend/common/SqlBlock.tsx": {
+      "sections": [],
+      "overview": "在代码块中只读展示或交互编辑 SQL。"
+    },
+    "frontend/common/SqlCodeCard.tsx": {
+      "sections": [],
+      "overview": "将 SQL 阅读与编辑控件包装为信息卡片。"
+    },
+    "frontend/common/StickyPageHeader.tsx": {
+      "sections": [],
+      "overview": "在内容滚动时保持页面标题栏可见。"
+    },
+    "frontend/common/Table.tsx": {
+      "sections": [],
+      "overview": "渲染通用数据表格并提供翻页控件。"
+    },
+    "frontend/common/Tabs.tsx": {
+      "sections": [],
+      "overview": "在多个内容标签页之间切换。"
+    },
+    "frontend/common/Tag.tsx": {
+      "sections": [],
+      "overview": "用紧凑的标签样式展示分类信息。"
+    },
+    "frontend/common/TagInput.tsx": {
+      "sections": [],
+      "overview": "支持在输入框中添加和移除标签。"
+    },
+    "frontend/common/TagOverflow.tsx": {
+      "sections": [],
+      "overview": "在有限空间内折叠超出宽度的标签。"
+    },
+    "frontend/common/TagPicker.tsx": {
+      "sections": [],
+      "overview": "提供搜索和选择标签的交互面板。"
+    },
+    "frontend/common/Text.tsx": {
+      "sections": [],
+      "overview": "按排版变体渲染文本并处理截断提示。"
+    },
+    "frontend/common/Toast.tsx": {
+      "sections": [],
+      "overview": "显示操作完成或失败等临时通知。"
+    },
+    "frontend/common/Toggle/Toggle.tsx": {
+      "sections": [],
+      "overview": "将布尔设置呈现为可切换的开关。"
+    },
+    "frontend/common/Toggle/index.ts": {
+      "sections": [],
+      "overview": "导出开关组件和对应属性约束。"
+    },
+    "frontend/common/UserAvatar.tsx": {
+      "sections": [],
+      "overview": "展示用户头像及无图片时的替代内容。"
+    },
+    "frontend/common/UserMenu.tsx": {
+      "sections": [],
+      "overview": "展示当前账号菜单和可用的用户操作。"
+    },
+    "frontend/common/date.ts": {
+      "sections": [],
+      "overview": "将日期值转换为统一的界面显示格式。"
+    },
+    "frontend/common/globalSearchMeta.ts": {
+      "sections": [],
+      "overview": "为不同搜索对象配置图标、标签和排序，并判断命中项能否打标。"
+    },
+    "frontend/common/icons/Icon.tsx": {
+      "sections": [],
+      "overview": "封装公共图标的渲染方式。"
+    },
+    "frontend/common/icons/index.ts": {
+      "sections": [],
+      "overview": "统一导出图标组件、名称及属性类型。"
+    },
+    "frontend/common/modal/ColumnAttributesModal.tsx": {
+      "sections": [],
+      "overview": "加载术语的列属性并提供关联列的详情链接。"
+    },
+    "frontend/common/modal/ConfirmModal.tsx": {
+      "sections": [],
+      "overview": "在执行重要操作前展示确认和取消选项。"
+    },
+    "frontend/common/modal/DataDetailsModal.tsx": {
+      "sections": [],
+      "overview": "分页展示表关联的列、术语或查询，并补充认证和标签信息。"
+    },
+    "frontend/common/modal/Modal.tsx": {
+      "sections": [],
+      "overview": "实现供业务弹窗复用的对话框布局和关闭交互。"
+    },
+    "frontend/common/modal/ModalCreateNewItem.tsx": {
+      "sections": [],
+      "overview": "组织创建或编辑表单的提交、次要操作及反馈消息。"
+    },
+    "frontend/common/modal/ModalWithSteps.tsx": {
+      "sections": [],
+      "overview": "为多步骤向导管理步骤内容和底部操作。"
+    },
+    "frontend/common/modal/RelationshipsModal.tsx": {
+      "sections": [],
+      "overview": "列出所选节点的关系及可跳转的相关对象。"
+    },
+    "frontend/common/modal/SqlAttributesModal.tsx": {
+      "sections": [],
+      "overview": "在对话框中加载并展示术语的 SQL 属性。"
+    },
+    "frontend/common/modal/index.ts": {
+      "sections": [],
+      "overview": "统一公开确认、分步、创建和对象详情对话框。"
+    },
+    "frontend/components/ResultChart/ChartBlock.tsx": {
+      "sections": [],
+      "overview": "把消息中的图表代码块渲染为图表、轮播或单值 KPI 卡片。"
+    },
+    "frontend/components/ResultChart/ChartDataTable.tsx": {
+      "sections": [],
+      "overview": "将图表数据转换为表格并处理重复的系列标题。"
+    },
+    "frontend/components/ResultChart/ChartKpi.tsx": {
+      "sections": [],
+      "overview": "在单值或单实体场景展示指标卡片及说明。"
+    },
+    "frontend/components/ResultChart/ChartToolbar.tsx": {
+      "sections": [],
+      "overview": "提供查询结果图表的视图操作及 CSV 导出入口。"
+    },
+    "frontend/components/ResultChart/README.md": {
+      "sections": [],
+      "overview": "说明 SQL 结果图表组件的输入契约、渲染流程、安全要求和无障碍支持。"
+    },
+    "frontend/components/ResultChart/ResultChart.tsx": {
+      "sections": [],
+      "overview": "根据模型生成的声明式规格绘制交互式 SVG 图表。"
+    },
+    "frontend/components/ResultChart/ResultChartCarousel.tsx": {
+      "sections": [],
+      "overview": "以轮播形式切换多个图表，并在规格变化时约束当前索引。"
+    },
+    "frontend/components/ResultChart/export-csv.test.ts": {
+      "sections": [],
+      "overview": "验证表格和图表的 CSV 输出及特殊字符处理。"
+    },
+    "frontend/components/ResultChart/export-csv.ts": {
+      "sections": [],
+      "overview": "序列化图表和表格数据并下载 CSV，防止字符串被表格软件当作公式。"
+    },
+    "frontend/components/ResultChart/geometry.ts": {
+      "sections": [],
+      "overview": "计算绘图区、留白和坐标轴到像素位置的投影。"
+    },
+    "frontend/components/ResultChart/index.ts": {
+      "sections": [],
+      "overview": "导出图表渲染器、KPI 卡片、轮播及规格解析工具。"
+    },
+    "frontend/components/ResultChart/normalize.ts": {
+      "sections": [],
+      "overview": "规范化图表规格，限制排行类别数并识别适合退化为指标卡的结果。"
+    },
+    "frontend/components/ResultChart/palette.ts": {
+      "sections": [],
+      "overview": "为数据系列和增减变化分配颜色。"
+    },
+    "frontend/components/ResultChart/parse.ts": {
+      "sections": [],
+      "overview": "解析并验证图表、轮播和 KPI 规格，规范化数值输入和代码围栏。"
+    },
+    "frontend/components/ResultChart/renderers/axis.ts": {
+      "sections": [],
+      "overview": "生成横纵坐标轴及其截断标签。"
+    },
+    "frontend/components/ResultChart/renderers/bar.ts": {
+      "sections": [],
+      "overview": "绘制单系列或分组的垂直柱状图。"
+    },
+    "frontend/components/ResultChart/renderers/hbar.ts": {
+      "sections": [],
+      "overview": "绘制适合长类别名的横向条形图及以零点分隔正负的差值图。"
+    },
+    "frontend/components/ResultChart/renderers/index.ts": {
+      "sections": [],
+      "overview": "登记图表类型对应的绘制函数并导出渲染类型。"
+    },
+    "frontend/components/ResultChart/renderers/line.ts": {
+      "sections": [],
+      "overview": "生成折线或面积图，在缺失值处断开线段。"
+    },
+    "frontend/components/ResultChart/renderers/types.ts": {
+      "sections": [],
+      "overview": "约定图表绘制函数的输入和图形标记类型。"
+    },
+    "frontend/components/ResultChart/scale.ts": {
+      "sections": [],
+      "overview": "推导数值域与坐标刻度，并格式化轴标签及完整数据值。"
+    },
+    "frontend/components/ResultChart/types.ts": {
+      "sections": [],
+      "overview": "定义模型输出的图表类型、配色、数值格式和 KPI 样式。"
+    },
+    "frontend/components/analysisPage/AnalysisActionsMenu.tsx": {
+      "sections": [],
+      "overview": "将单条分析的可用操作收纳到菜单中。"
+    },
+    "frontend/components/analysisPage/AnalysisEmptyState.tsx": {
+      "sections": [],
+      "overview": "在分析列表为空时展示引导信息。"
+    },
+    "frontend/components/analysisPage/AnalysisLoadingSkeleton.tsx": {
+      "sections": [],
+      "overview": "为分析页面和列表提供加载骨架。"
+    },
+    "frontend/components/analysisPage/AnalysisTable.tsx": {
+      "sections": [],
+      "overview": "按列展示分析语句、负责人及行级操作。"
+    },
+    "frontend/components/analysisPage/AnalysisView.tsx": {
+      "sections": [],
+      "overview": "协调自定义分析与 PQL 分析的切换、筛选、编辑和保存。"
+    },
+    "frontend/components/analysisPage/index.ts": {
+      "sections": [],
+      "overview": "导出已保存分析的管理视图及其属性类型。"
+    },
+    "frontend/components/analyticsPage/AnalyticsCard.tsx": {
+      "sections": [],
+      "overview": "将单次提问的用户信息和 SQL 等记录呈现为卡片。"
+    },
+    "frontend/components/analyticsPage/AnalyticsView.tsx": {
+      "sections": [],
+      "overview": "按用户等条件筛选和排序问答使用记录，并支持 CSV 下载。"
+    },
+    "frontend/components/analyticsPage/index.ts": {
+      "sections": [],
+      "overview": "公开问答使用情况报表视图。"
+    },
+    "frontend/components/apiTokensPage/ApiTokensView.tsx": {
+      "sections": [],
+      "overview": "管理个人 API 令牌的创建、查看和撤销。"
+    },
+    "frontend/components/chatPage/ChatInput.tsx": {
+      "sections": [],
+      "overview": "管理聊天输入框高度、输入法组合状态、发送和停止请求。"
+    },
+    "frontend/components/chatPage/ChatSidebar.tsx": {
+      "sections": [],
+      "overview": "在聊天侧栏中浏览和切换历史会话。"
+    },
+    "frontend/components/chatPage/ChatView.tsx": {
+      "sections": [],
+      "overview": "检查语义层就绪状态并协调会话侧栏、历史消息和聊天输入区。"
+    },
+    "frontend/components/chatPage/DynamicTable.tsx": {
+      "sections": [],
+      "overview": "将解析后的查询结果动态转换为可分页的表格。"
+    },
+    "frontend/components/chatPage/FormattedContent.tsx": {
+      "sections": [],
+      "overview": "将聊天内容分段渲染为正文、SQL 高亮和图表等内容。"
+    },
+    "frontend/components/chatPage/MessageBubble.tsx": {
+      "sections": [],
+      "overview": "按消息角色和内容组织文本、SQL、图表及可导出的查询结果。"
+    },
+    "frontend/components/chatPage/MessageList.tsx": {
+      "sections": [],
+      "overview": "按会话顺序排列消息气泡和处理中状态。"
+    },
+    "frontend/components/chatPage/SemanticNotReady.tsx": {
+      "sections": [],
+      "overview": "在语义层尚未就绪时向聊天用户提示当前限制。"
+    },
+    "frontend/components/chatPage/ThinkingMessage.tsx": {
+      "sections": [],
+      "overview": "展示模型正在执行的步骤、已完成的步骤和当前 SQL。"
+    },
+    "frontend/components/chatPage/index.ts": {
+      "sections": [],
+      "overview": "统一导出聊天界面、输入框、消息列表和状态组件。"
+    },
+    "frontend/components/connectionsPage/ConnectionInfoCard.tsx": {
+      "sections": [],
+      "overview": "展示连接详情和管理操作，并为 Databricks 提供 SSO 联邦开关。"
+    },
+    "frontend/components/connectionsPage/ConnectionModal.tsx": {
+      "sections": [],
+      "overview": "串联连接器选择、参数填写、连通性测试和按需选择模式的向导。"
+    },
+    "frontend/components/connectionsPage/ConnectionsInfoCardView.tsx": {
+      "sections": [],
+      "overview": "将连接信息卡片组织为列表，并处理加载和无数据状态。"
+    },
+    "frontend/components/connectionsPage/ConnectionsView.tsx": {
+      "sections": [],
+      "overview": "管理连接的创建、修改、删除以及 SSO 联邦配置变更。"
+    },
+    "frontend/components/connectionsPage/EnvConnectionsSection.tsx": {
+      "sections": [],
+      "overview": "单独列出通过环境变量提供的数据库连接。"
+    },
+    "frontend/components/connectionsPage/index.ts": {
+      "sections": [],
+      "overview": "统一导出连接列表视图和连接编辑弹窗。"
+    },
+    "frontend/components/connectionsPage/steps/ConnectionConnectStep.tsx": {
+      "sections": [],
+      "overview": "按连接器配置渲染动态输入项、凭据文件选择和连接测试按钮。"
+    },
+    "frontend/components/connectionsPage/steps/ConnectionSelectDataStep.tsx": {
+      "sections": [],
+      "overview": "从连接测试返回的模式列表中选择要摄入的数据范围。"
+    },
+    "frontend/components/connectionsPage/steps/ConnectionTypeStep.tsx": {
+      "sections": [],
+      "overview": "在新建连接向导中选择数据源类型。"
+    },
+    "frontend/components/connectionsPage/steps/OptionCard.tsx": {
+      "sections": [],
+      "overview": "把连接向导的候选项呈现为可选卡片。"
+    },
+    "frontend/components/dataPage/CatalogListParts.tsx": {
+      "sections": [],
+      "overview": "复用目录列表的标签、编辑按钮、工具栏、范围提示和统计卡。"
+    },
+    "frontend/components/dataPage/DataConnectorCards.tsx": {
+      "sections": [],
+      "overview": "以带连接器图标的卡片呈现可访问的数据源。"
+    },
+    "frontend/components/dataPage/DataTree.tsx": {
+      "sections": [],
+      "overview": "用可展开的树导航数据库、模式、表与列。"
+    },
+    "frontend/components/dataPage/DataWorkspaceView.tsx": {
+      "sections": [],
+      "overview": "协调目录树选择、URL 焦点、面包屑和详情编辑后的数据更新。"
+    },
+    "frontend/components/dataPage/DatabaseSchemas.tsx": {
+      "sections": [],
+      "overview": "列出所选数据库下的模式，支持搜索、导出和标签编辑。"
+    },
+    "frontend/components/dataPage/SchemaTables.tsx": {
+      "sections": [],
+      "overview": "列出模式下的表与视图并管理编辑后的列表状态。"
+    },
+    "frontend/components/dataPage/catalog-node-utils.ts": {
+      "sections": [],
+      "overview": "将目录节点类型映射到界面所需的图标和展示信息。"
+    },
+    "frontend/components/dataPage/get-table-type.ts": {
+      "sections": [],
+      "overview": "从目录元数据判断对象是表还是视图。"
+    },
+    "frontend/components/dataPage/index.ts": {
+      "sections": [],
+      "overview": "统一导出目录树、数据工作区视图和相应的组件参数类型。"
+    },
+    "frontend/components/dataPage/utils.ts": {
+      "sections": [],
+      "overview": "将数据模型类型转换为界面标题。"
+    },
+    "frontend/components/discoveryPage/DataFilter.tsx": {
+      "sections": [],
+      "overview": "按需加载数据库模式，把树的层级选择压缩为请求中的筛选 ID。"
+    },
+    "frontend/components/discoveryPage/DiscoveryFiltersPanel.tsx": {
+      "sections": [],
+      "overview": "组合发现页的筛选条件并判断条件变化、范围收窄和空匹配。"
+    },
+    "frontend/components/discoveryPage/DiscoveryView.tsx": {
+      "sections": [],
+      "overview": "按搜索词和筛选条件发现资产，支持分类浏览、排序及快速预览。"
+    },
+    "frontend/components/discoveryPage/FilterControls.tsx": {
+      "sections": [],
+      "overview": "为单选、多选和数量筛选器生成控件及选择摘要。"
+    },
+    "frontend/components/discoveryPage/FilterMenuHeader.tsx": {
+      "sections": [],
+      "overview": "为筛选菜单提供统一的标题栏。"
+    },
+    "frontend/components/discoveryPage/QuickView.tsx": {
+      "sections": [],
+      "overview": "根据所选搜索结果打开资产快速预览。"
+    },
+    "frontend/components/discoveryPage/QuickViewBodies.tsx": {
+      "sections": [],
+      "overview": "分别渲染术语、属性、分析、表、列、标签及数据库等对象的详情。"
+    },
+    "frontend/components/discoveryPage/QuickViewParts.tsx": {
+      "sections": [],
+      "overview": "复用快速预览中的描述、标签、负责人和日期信息卡。"
+    },
+    "frontend/components/discoveryPage/index.ts": {
+      "sections": [],
+      "overview": "统一导出资产发现视图、筛选面板及已修改条件统计。"
+    },
+    "frontend/components/explorationPage/ActiveExpansionCard.tsx": {
+      "sections": [],
+      "overview": "展示展开节点的标识、关联路径及连接详情。"
+    },
+    "frontend/components/explorationPage/ConnectionQueryModal.tsx": {
+      "sections": [],
+      "overview": "解释物理数据图中连线对应的关联 SQL。"
+    },
+    "frontend/components/explorationPage/ExplorationData.tsx": {
+      "sections": [],
+      "overview": "将表及其连接组成物理数据图，并展示服务器统计的关系数。"
+    },
+    "frontend/components/explorationPage/ExplorationLoader.tsx": {
+      "sections": [],
+      "overview": "提供适配明暗主题的探索图加载背景及覆盖层。"
+    },
+    "frontend/components/explorationPage/ExplorationSemantic.tsx": {
+      "sections": [],
+      "overview": "将术语及其关联转换为语义图，展示选中术语的详情卡片。"
+    },
+    "frontend/components/explorationPage/ExplorationSettings.tsx": {
+      "sections": [],
+      "overview": "控制探索图中的模式筛选和不同类型节点的可见性。"
+    },
+    "frontend/components/explorationPage/ExplorationView.tsx": {
+      "sections": [],
+      "overview": "协调数据图与语义图的加载、搜索、逐层展开和详情弹窗。"
+    },
+    "frontend/components/explorationPage/HoverNodeCard.tsx": {
+      "sections": [],
+      "overview": "在指针悬停时展示图节点摘要。"
+    },
+    "frontend/components/explorationPage/NodeInfoCard.tsx": {
+      "sections": [],
+      "overview": "统一展示当前探索节点的基本信息及操作入口。"
+    },
+    "frontend/components/explorationPage/RelationshipModal.tsx": {
+      "sections": [],
+      "overview": "逐跳展示两个术语之间经过的表、列和属性，支持跳转到对应对象。"
+    },
+    "frontend/components/explorationPage/TermCertificationIcon.tsx": {
+      "sections": [],
+      "overview": "用图标标识图中术语的认证状态。"
+    },
+    "frontend/components/explorationPage/graph/GraphCanvas.tsx": {
+      "sections": [],
+      "overview": "基于 Sigma 绘制交互式图谱，处理布局、标签、悬停和选中效果。"
+    },
+    "frontend/components/explorationPage/graph/NodeSquareProgram.ts": {
+      "sections": [],
+      "overview": "用 WebGL 程序绘制带圆角、轮廓和色带的方形节点。"
+    },
+    "frontend/components/explorationPage/graph/ViewToggle.tsx": {
+      "sections": [],
+      "overview": "切换物理数据层和业务语义层视图。"
+    },
+    "frontend/components/explorationPage/graph/ZoomControls.tsx": {
+      "sections": [],
+      "overview": "为图谱画布提供缩放操作控件。"
+    },
+    "frontend/components/explorationPage/graph/nodeTypeColors.ts": {
+      "sections": [],
+      "overview": "按节点类型选择明暗主题配色与方形节点样式。"
+    },
+    "frontend/components/explorationPage/index.ts": {
+      "sections": [],
+      "overview": "公开物理数据和语义图谱的探索视图。"
+    },
+    "frontend/components/settings/ColorPicker.tsx": {
+      "sections": [],
+      "overview": "提供可选色板和颜色选择交互。"
+    },
+    "frontend/components/settings/ColorSwatch.tsx": {
+      "sections": [],
+      "overview": "用色块预览设置项的颜色。"
+    },
+    "frontend/components/settings/SettingsNav.tsx": {
+      "sections": [],
+      "overview": "列出设置页面的分组导航入口。"
+    },
+    "frontend/components/settings/SettingsPanelLayout.tsx": {
+      "sections": [],
+      "overview": "为设置导航和设置内容提供分栏布局。"
+    },
+    "frontend/components/settings/SettingsRow.tsx": {
+      "sections": [],
+      "overview": "将设置项说明和操作控件排在同一行。"
+    },
+    "frontend/components/settings/SettingsSection.tsx": {
+      "sections": [],
+      "overview": "将相关设置项组合为带标题的区域。"
+    },
+    "frontend/components/termsPage/TermCard.tsx": {
+      "sections": [],
+      "overview": "用卡片概览术语定义、负责人、认证状态与属性数。"
+    },
+    "frontend/components/termsPage/TermEditCard.tsx": {
+      "sections": [],
+      "overview": "在术语卡片中编辑描述、负责人和标签，支持异步创建标签。"
+    },
+    "frontend/components/termsPage/TermStats.tsx": {
+      "sections": [],
+      "overview": "统计术语关联的列属性、SQL 属性等对象。"
+    },
+    "frontend/components/termsPage/TermsTable.tsx": {
+      "sections": [],
+      "overview": "以表格形式展示词汇表中的术语及其治理信息。"
+    },
+    "frontend/components/termsPage/TermsToolbar.tsx": {
+      "sections": [],
+      "overview": "集中提供术语列表的搜索、筛选和视图切换操作。"
+    },
+    "frontend/components/termsPage/index.ts": {
+      "sections": [],
+      "overview": "导出术语页面和加载占位组件。"
+    },
+    "frontend/constants/discovery.ts": {
+      "sections": [],
+      "overview": "为发现页初始化默认搜索筛选条件。"
+    },
+    "frontend/constants/search.ts": {
+      "sections": [],
+      "overview": "约定全局搜索的查询长度、结果上限和未分配对象的筛选值。"
+    },
+    "frontend/constants/tags.ts": {
+      "sections": [],
+      "overview": "定义标签名称上限、PII 保留名及作者查询参数。"
+    },
+    "frontend/contexts/BreadcrumbContext.tsx": {
+      "sections": [],
+      "overview": "通过 React 上下文维护跨页面的面包屑路径和图标。"
+    },
+    "frontend/contexts/QueryProvider.tsx": {
+      "sections": [],
+      "overview": "初始化客户端查询缓存，减少服务端预取后立刻发生的重复请求。"
+    },
+    "frontend/enums/auth.ts": {
+      "sections": [],
+      "overview": "列举与 Better Auth 保持一致的管理员和查看者角色。"
+    },
+    "frontend/enums/button.ts": {
+      "sections": [],
+      "overview": "列举普通按钮和选择按钮的主题及尺寸。"
+    },
+    "frontend/enums/certification.ts": {
+      "sections": [],
+      "overview": "列举字段和术语的认证状态。"
+    },
+    "frontend/enums/connection.ts": {
+      "sections": [],
+      "overview": "为不同连接器声明配置字段、可见条件及可互相替代的必填项。"
+    },
+    "frontend/enums/connectorList.ts": {
+      "sections": [],
+      "overview": "列举连接器列表支持的显示方式。"
+    },
+    "frontend/enums/conversationUploads.ts": {
+      "sections": [],
+      "overview": "描述会话文件从摄入到图构建各阶段的状态。"
+    },
+    "frontend/enums/datasources.ts": {
+      "sections": [],
+      "overview": "定义目录对象类型、树焦点及详情编辑区的控件种类。"
+    },
+    "frontend/enums/emptyState.ts": {
+      "sections": [],
+      "overview": "列举空状态组件可使用的展示变体。"
+    },
+    "frontend/enums/exploration.ts": {
+      "sections": [],
+      "overview": "定义探索图的物理数据层与语义层标识。"
+    },
+    "frontend/enums/invitation.ts": {
+      "sections": [],
+      "overview": "区分邀请的用途和当前有效状态。"
+    },
+    "frontend/enums/modelInterchange.ts": {
+      "sections": [],
+      "overview": "列举语义模型导入导出支持的文件格式。"
+    },
+    "frontend/enums/popover.ts": {
+      "sections": [],
+      "overview": "约定弹出面板相对触发元素的对齐方向。"
+    },
+    "frontend/enums/progressBar.ts": {
+      "sections": [],
+      "overview": "约定进度条组件的枚举值。"
+    },
+    "frontend/enums/search.ts": {
+      "sections": [],
+      "overview": "列举全局搜索的对象种类和文本匹配方式。"
+    },
+    "frontend/enums/skeleton.ts": {
+      "sections": [],
+      "overview": "定义加载骨架可选的外观形状。"
+    },
+    "frontend/enums/tags.ts": {
+      "sections": [],
+      "overview": "约定与后端一致的标签关联目标类型。"
+    },
+    "frontend/enums/termsListing.ts": {
+      "sections": [],
+      "overview": "定义术语列表的显示模式和排序字段。"
+    },
+    "frontend/enums/text.ts": {
+      "sections": [],
+      "overview": "按文字的界面用途定义排版变体。"
+    },
+    "frontend/enums/toast.ts": {
+      "sections": [],
+      "overview": "区分临时操作通知的展示类型。"
+    },
+    "frontend/eslint.config.mjs": {
+      "sections": [],
+      "overview": "配置前端静态检查规则和忽略范围。"
+    },
+    "frontend/hooks/useCelebrateOnSave.ts": {
+      "sections": [],
+      "overview": "在保存成功后触发庆祝动画。"
+    },
+    "frontend/hooks/useDebouncedValue.ts": {
+      "sections": [],
+      "overview": "为快速变化的输入值提供延迟更新。"
+    },
+    "frontend/hooks/useInfiniteList.ts": {
+      "sections": [],
+      "overview": "分批加载可继续滚动的列表并维护请求状态。"
+    },
+    "frontend/hooks/useMinimumDuration.ts": {
+      "sections": [],
+      "overview": "控制加载状态的最短展示时长以减轻闪烁。"
+    },
+    "frontend/hooks/usePagination.ts": {
+      "sections": [],
+      "overview": "根据页码和每页数量管理分页状态。"
+    },
+    "frontend/hooks/useRuledTagIds.ts": {
+      "sections": [],
+      "overview": "汇总规则会自动应用的标签 ID，供界面标出自动打标来源。"
+    },
+    "frontend/hooks/useRulesChanged.ts": {
+      "sections": [],
+      "overview": "发布和订阅规则变更通知，协调相关组件刷新。"
+    },
+    "frontend/hooks/useScrolled.ts": {
+      "sections": [],
+      "overview": "跟踪容器滚动状态以控制界面样式。"
+    },
+    "frontend/instrumentation.ts": {
+      "sections": [],
+      "overview": "在 Node.js 服务启动时初始化管理员账户，失败时记日志并允许服务继续启动。"
+    },
+    "frontend/lib/accent-themes.ts": {
+      "sections": [],
+      "overview": "声明可用强调色主题并校验保存的颜色选项。"
+    },
+    "frontend/lib/answerMessages.ts": {
+      "sections": [],
+      "overview": "将助手回答拆为正文和 SQL 消息以及图表或表格结果消息。"
+    },
+    "frontend/lib/apiContract.ts": {
+      "sections": [],
+      "overview": "在编译期检查 Prisma 查询序列化后的字段与接口契约是否一致。"
+    },
+    "frontend/lib/apiSelects.ts": {
+      "sections": [],
+      "overview": "为会话、消息、缩写和使用分析查询限定 Prisma 返回字段。"
+    },
+    "frontend/lib/apiTokens.ts": {
+      "sections": [],
+      "overview": "限制 API 令牌的名称与有效期，规范化错误并校验调用会话。"
+    },
+    "frontend/lib/certification.ts": {
+      "sections": [],
+      "overview": "由字段认证结果推导属性状态并汇总多项属性的认证情况。"
+    },
+    "frontend/lib/chatConversations.ts": {
+      "sections": [],
+      "overview": "按用户归属查找可访问的聊天会话。"
+    },
+    "frontend/lib/column-types.ts": {
+      "sections": [],
+      "overview": "根据列类型决定样本值能否编辑并说明只读原因。"
+    },
+    "frontend/lib/confetti.ts": {
+      "sections": [],
+      "overview": "使用当前主题颜色在页面上播放彩屑庆祝效果。"
+    },
+    "frontend/lib/configurations.ts": {
+      "sections": [],
+      "overview": "读取实例配置和功能开关，统一判定开关是否启用。"
+    },
+    "frontend/lib/customPrompts.test.ts": {
+      "sections": [],
+      "overview": "验证新建提示失败后如何恢复提示列表。"
+    },
+    "frontend/lib/customPrompts.ts": {
+      "sections": [],
+      "overview": "仅当重新加载的列表已包含提交内容时恢复提示，避免重试覆盖他人创建的提示。"
+    },
+    "frontend/lib/data/catalog-branch-loaded.ts": {
+      "sections": [],
+      "overview": "检查用于定位目标节点的目录分支是否已经加载。"
+    },
+    "frontend/lib/data/catalog-ids.ts": {
+      "sections": [],
+      "overview": "拆分目录节点的复合标识。"
+    },
+    "frontend/lib/data/column-type-icon.ts": {
+      "sections": [],
+      "overview": "根据数据列类型选择对应图标。"
+    },
+    "frontend/lib/data/connector-list.test.ts": {
+      "sections": [],
+      "overview": "验证连接器列表的搜索和 CSV 导出结果。"
+    },
+    "frontend/lib/data/connector-list.ts": {
+      "sections": [],
+      "overview": "生成连接器标识与显示名，执行搜索并导出 CSV 文件。"
+    },
+    "frontend/lib/data/data-catalog-path.ts": {
+      "sections": [],
+      "overview": "从目录焦点标识还原导航路径。"
+    },
+    "frontend/lib/data/datasource-tree-merge.ts": {
+      "sections": [],
+      "overview": "将延迟读取的模式、表和列合入目录树，支持局部更新和结构比对。"
+    },
+    "frontend/lib/data/schema-list.test.ts": {
+      "sections": [],
+      "overview": "验证模式列表的搜索及 CSV 序列化。"
+    },
+    "frontend/lib/data/schema-list.ts": {
+      "sections": [],
+      "overview": "按条件搜索数据库模式并生成 CSV。"
+    },
+    "frontend/lib/data/schema-tags.ts": {
+      "sections": [],
+      "overview": "保存模式与标签之间的关联变更。"
+    },
+    "frontend/lib/data/table-list.test.ts": {
+      "sections": [],
+      "overview": "验证目录表格搜索和 CSV 输出。"
+    },
+    "frontend/lib/data/table-list.ts": {
+      "sections": [],
+      "overview": "搜索目录中的表并生成 CSV 内容。"
+    },
+    "frontend/lib/data/table-save.test.ts": {
+      "sections": [],
+      "overview": "验证表编辑部分保存失败时，界面保留已成功的修改。"
+    },
+    "frontend/lib/data/table-save.ts": {
+      "sections": [],
+      "overview": "合并目录树、编辑草稿和已保存数据，处理表编辑部分失败。"
+    },
+    "frontend/lib/data/tree-focus-page.ts": {
+      "sections": [],
+      "overview": "根据焦点定位目录节点并生成对应详情页的分区描述。"
+    },
+    "frontend/lib/data/use-catalog-view.ts": {
+      "sections": [],
+      "overview": "通过外部状态订阅和本地存储共享目录卡片与列表视图偏好。"
+    },
+    "frontend/lib/featureFlags.ts": {
+      "sections": [],
+      "overview": "登记功能开关默认值和说明，校验配置键并读取标志。"
+    },
+    "frontend/lib/formatMessageContent.ts": {
+      "sections": [],
+      "overview": "把聊天中的类 Markdown 文本拆成正文、代码和图表等类型化片段。"
+    },
+    "frontend/lib/imeComposition.ts": {
+      "sections": [],
+      "overview": "判断键盘事件是否仍处于输入法组词阶段。"
+    },
+    "frontend/lib/initials.ts": {
+      "sections": [],
+      "overview": "从用户显示名中提取头像缩写。"
+    },
+    "frontend/lib/internalIdentity.ts": {
+      "sections": [],
+      "overview": "为可信后端请求构造携带已解析用户身份的内部请求头。"
+    },
+    "frontend/lib/invitations.ts": {
+      "sections": [],
+      "overview": "管理邀请有效期、密码长度、角色解析和未失效邀请的查询与创建。"
+    },
+    "frontend/lib/openapiSchemas.ts": {
+      "sections": [],
+      "overview": "复用 OpenAPI 中的错误、会话、消息、提示和令牌等响应结构。"
+    },
+    "frontend/lib/ownerPhotos.ts": {
+      "sections": [],
+      "overview": "为资产负责人记录补充对应用户头像。"
+    },
+    "frontend/lib/owners.ts": {
+      "sections": [],
+      "overview": "按权限筛选负责人候选项并处理默认选择、变更和用户组配色。"
+    },
+    "frontend/lib/parseSqlResponse.ts": {
+      "sections": [],
+      "overview": "解析查询返回的对象列表等文本，将结果统一为表头和行数据。"
+    },
+    "frontend/lib/prisma.ts": {
+      "sections": [],
+      "overview": "为服务端数据访问提供复用的 Prisma 客户端。"
+    },
+    "frontend/lib/queries/connections.ts": {
+      "sections": [],
+      "overview": "管理数据库连接列表的查询缓存、局部修补和失效更新。"
+    },
+    "frontend/lib/queries/conversationUploads.ts": {
+      "sections": [],
+      "overview": "定义会话文件的缓存查询、处理状态判断与缓存失效操作。"
+    },
+    "frontend/lib/queries/owners.ts": {
+      "sections": [],
+      "overview": "组织负责人目录的查询、预取及失效更新。"
+    },
+    "frontend/lib/queries/tags.ts": {
+      "sections": [],
+      "overview": "维护标签词表查询缓存，支持新增标签后就地更新。"
+    },
+    "frontend/lib/queries/terms.ts": {
+      "sections": [],
+      "overview": "集中定义术语查询及其缓存标识。"
+    },
+    "frontend/lib/queries/zones.ts": {
+      "sections": [],
+      "overview": "按用户隔离分区列表的查询缓存并处理更新。"
+    },
+    "frontend/lib/relativeTime.test.ts": {
+      "sections": [],
+      "overview": "覆盖相对时间格式的边界情况。"
+    },
+    "frontend/lib/relativeTime.ts": {
+      "sections": [],
+      "overview": "把时间戳转换为相对时间文本。"
+    },
+    "frontend/lib/searchTokens.ts": {
+      "sections": [],
+      "overview": "对搜索词及同义词分词并判断是否匹配全部条件。"
+    },
+    "frontend/lib/server/analysisFlags.ts": {
+      "sections": [],
+      "overview": "读取自定义分析和 Kumo 功能开关以决定 SQL、PQL 入口。"
+    },
+    "frontend/lib/server/connections.ts": {
+      "sections": [],
+      "overview": "按服务端渲染请求缓存连接是否来自环境变量的查询结果。"
+    },
+    "frontend/lib/server/semanticCompilation.ts": {
+      "sections": [],
+      "overview": "请求后端立即启动语义编译及其调度器。"
+    },
+    "frontend/lib/sql.test.ts": {
+      "sections": [],
+      "overview": "验证 SQL 分词、字面量保护与重复格式化的一致性。"
+    },
+    "frontend/lib/sql.ts": {
+      "sections": [],
+      "overview": "将 SQL 拆成语法标记并格式化为易读文本。"
+    },
+    "frontend/lib/sqlQueryTimeout.ts": {
+      "sections": [],
+      "overview": "规定 SQL 超时的默认值和有效范围并读取已保存的配置。"
+    },
+    "frontend/lib/sqlResponse.ts": {
+      "sections": [],
+      "overview": "将结构化行数据或文本表格统一转换为聊天可处理的查询结果文本。"
+    },
+    "frontend/lib/tagAuthors.ts": {
+      "sections": [],
+      "overview": "判断是否请求作者信息并为标签补充账号资料。"
+    },
+    "frontend/lib/tags.ts": {
+      "sections": [],
+      "overview": "识别受保护标签并将暂存的实体标签变更同步到服务端。"
+    },
+    "frontend/lib/termsListing.ts": {
+      "sections": [],
+      "overview": "定义术语列表的空筛选条件并判断是否存在有效过滤。"
+    },
+    "frontend/lib/theme.ts": {
+      "sections": [],
+      "overview": "在页面初始化和交互期间同步明暗模式及强调色偏好。"
+    },
+    "frontend/lib/useChat.ts": {
+      "sections": [],
+      "overview": "汇总聊天流中的步骤与结果事件，协调消息、执行状态和取消操作。"
+    },
+    "frontend/lib/useSmoothProgress.ts": {
+      "sections": [],
+      "overview": "平滑推进界面进度指示值。"
+    },
+    "frontend/lib/userPhoto.ts": {
+      "sections": [],
+      "overview": "生成头像请求地址并解码存储的头像数据。"
+    },
+    "frontend/next.config.ts": {
+      "sections": [],
+      "overview": "配置 Next.js 独立部署产物、依赖跟踪范围和 SVG 组件加载规则。"
+    },
+    "frontend/package.json": {
+      "sections": [],
+      "overview": "声明 Next.js、React 和认证依赖以及前端开发脚本。"
+    },
+    "frontend/pnpm-workspace.yaml": {
+      "sections": [],
+      "overview": "配置 pnpm 工作区和依赖安装行为。"
+    },
+    "frontend/postcss.config.mjs": {
+      "sections": [],
+      "overview": "为 CSS 编译配置 PostCSS 插件。"
+    },
+    "frontend/prisma.config.ts": {
+      "sections": [],
+      "overview": "为 Prisma 命令指定模型和数据库连接配置。"
+    },
+    "frontend/prisma/migrate.sh": {
+      "sections": [],
+      "overview": "创建前端模式，在旧分析表缺少用户列时清空无法归属的记录，再同步 Prisma 模型。"
+    },
+    "frontend/prisma/schema.prisma": {
+      "sections": [],
+      "overview": "仅在 frontend 模式定义用户、会话、授权和应用配置模型，后端表由 Alembic 管理。"
+    },
+    "frontend/proxy.ts": {
+      "sections": [],
+      "overview": "按会话 Cookie 和公开路径决定页面重定向，保留 OAuth 发现与授权入口。"
+    },
+    "frontend/scripts/generate-openapi.ts": {
+      "sections": [],
+      "overview": "扫描 Next.js 路由方法、权限及代理目标，汇总生成 OpenAPI 文档。"
+    },
+    "frontend/tsconfig.json": {
+      "sections": [],
+      "overview": "配置 TypeScript 检查、模块解析和路径别名。"
+    },
+    "frontend/types/analysis.ts": {
+      "sections": [],
+      "overview": "描述自定义分析和 PQL 分析的记录与编辑数据。"
+    },
+    "frontend/types/analytics.ts": {
+      "sections": [],
+      "overview": "定义聊天使用分析报表的行结构。"
+    },
+    "frontend/types/auth.ts": {
+      "sections": [],
+      "overview": "约定用户、角色和认证操作的数据类型。"
+    },
+    "frontend/types/breadcrumbs.ts": {
+      "sections": [],
+      "overview": "约束面包屑中的导航项数据。"
+    },
+    "frontend/types/chat.ts": {
+      "sections": [],
+      "overview": "定义会话标识、聊天消息及流式进度事件的数据结构。"
+    },
+    "frontend/types/composer-section.ts": {
+      "sections": [],
+      "overview": "定义详情页各类分区的数据契约并提供类型守卫。"
+    },
+    "frontend/types/confetti.ts": {
+      "sections": [],
+      "overview": "定义庆祝动画的粒子与运行数据。"
+    },
+    "frontend/types/connection.ts": {
+      "sections": [],
+      "overview": "约定数据库连接信息和配置数据结构。"
+    },
+    "frontend/types/conversationUploads.ts": {
+      "sections": [],
+      "overview": "描述上传会话文件的元数据与处理状态。"
+    },
+    "frontend/types/dataConnectors.ts": {
+      "sections": [],
+      "overview": "约定连接器卡片的负责人编辑、权限判断与保存回调。"
+    },
+    "frontend/types/datasources.ts": {
+      "sections": [],
+      "overview": "定义数据库、模式、表和列组成的目录层级与相关编辑数据。"
+    },
+    "frontend/types/discovery.ts": {
+      "sections": [],
+      "overview": "约定资产发现视图的筛选和查询数据结构。"
+    },
+    "frontend/types/exploration.ts": {
+      "sections": [],
+      "overview": "描述数据图与语义图的节点、关系和展开详情。"
+    },
+    "frontend/types/groups.ts": {
+      "sections": [],
+      "overview": "定义用户组及其成员信息，并限制组名长度。"
+    },
+    "frontend/types/invitation.ts": {
+      "sections": [],
+      "overview": "描述邀请信息及其关联的账号数据。"
+    },
+    "frontend/types/logoGame.ts": {
+      "sections": [],
+      "overview": "约束方块堆叠小游戏使用的数据结构。"
+    },
+    "frontend/types/modelInterchange.ts": {
+      "sections": [],
+      "overview": "描述模型交换过程中的导入导出数据。"
+    },
+    "frontend/types/openapi.ts": {
+      "sections": [],
+      "overview": "约定 API 文档生成过程中使用的操作和结构类型。"
+    },
+    "frontend/types/owners.ts": {
+      "sections": [],
+      "overview": "约定资产负责人的用户、组及权限信息。"
+    },
+    "frontend/types/params.ts": {
+      "sections": [],
+      "overview": "约束请求参数的键值类型。"
+    },
+    "frontend/types/rules.ts": {
+      "sections": [],
+      "overview": "描述自动打标规则及其范围信息。"
+    },
+    "frontend/types/search.ts": {
+      "sections": [],
+      "overview": "约定全局搜索的请求条件、命中项和分类统计。"
+    },
+    "frontend/types/sidePanelLayout.ts": {
+      "sections": [],
+      "overview": "定义侧栏布局组件接收的属性。"
+    },
+    "frontend/types/sortMenu.ts": {
+      "sections": [],
+      "overview": "定义排序菜单的候选项结构。"
+    },
+    "frontend/types/svg.d.ts": {
+      "sections": [],
+      "overview": "为 SVG 模块导入提供 TypeScript 类型。"
+    },
+    "frontend/types/table.ts": {
+      "sections": [],
+      "overview": "定义通用表格列和行数据的类型契约。"
+    },
+    "frontend/types/tags.ts": {
+      "sections": [],
+      "overview": "描述标签及其关联资产和作者信息。"
+    },
+    "frontend/types/terms.ts": {
+      "sections": [],
+      "overview": "定义业务术语、列属性与 SQL 属性的数据结构。"
+    },
+    "frontend/types/termsListing.ts": {
+      "sections": [],
+      "overview": "约定术语列表的筛选、排序与展示数据。"
+    },
+    "frontend/types/theme.ts": {
+      "sections": [],
+      "overview": "约束主题模式和配色相关取值。"
+    },
+    "frontend/types/zones.ts": {
+      "sections": [],
+      "overview": "定义数据分区记录及其所选目录项。"
+    },
+    "frontend/vitest.shims.d.ts": {
+      "sections": [],
+      "overview": "补充 Vitest 测试环境的类型声明。"
+    },
+    "helm/auto-ontology/Chart.yaml": {
+      "sections": [],
+      "overview": "登记 Helm Chart 名称及版本。"
+    },
+    "helm/auto-ontology/templates/NOTES.txt": {
+      "sections": [],
+      "overview": "输出 Helm 安装后的访问提示。"
+    },
+    "helm/auto-ontology/templates/_helpers.tpl": {
+      "sections": [],
+      "overview": "复用 Helm 资源命名、标签和配置模板。"
+    },
+    "helm/auto-ontology/templates/auto-ontology-migrate-job.yaml": {
+      "sections": [],
+      "overview": "通过独立 Job 执行后端数据库迁移。"
+    },
+    "helm/auto-ontology/templates/backend.yaml": {
+      "sections": [],
+      "overview": "定义后端 API 的 Service 与 Deployment。"
+    },
+    "helm/auto-ontology/templates/frontend-migrate-job.yaml": {
+      "sections": [],
+      "overview": "通过独立 Job 初始化或升级前端数据库。"
+    },
+    "helm/auto-ontology/templates/frontend.yaml": {
+      "sections": [],
+      "overview": "部署 Next.js 网关并暴露前端服务。"
+    },
+    "helm/auto-ontology/templates/ingestion.yaml": {
+      "sections": [],
+      "overview": "部署摄取调度服务并提供集群内访问地址。"
+    },
+    "helm/auto-ontology/templates/pgadmin.yaml": {
+      "sections": [],
+      "overview": "按开关部署 pgAdmin 及其服务。"
+    },
+    "helm/auto-ontology/templates/postgres.yaml": {
+      "sections": [],
+      "overview": "配置 PostgreSQL 的持久卷、服务和有状态工作负载。"
+    },
+    "helm/auto-ontology/templates/secret.yaml": {
+      "sections": [],
+      "overview": "按部署选项生成各服务引用的 Secret。"
+    },
+    "helm/auto-ontology/values.yaml": {
+      "sections": [],
+      "overview": "提供镜像、端口、存储和服务开关的部署默认值。"
+    },
+    "mcp/.dockerignore": {
+      "sections": [],
+      "overview": "从 MCP 镜像构建上下文排除虚拟环境、Python 缓存和测试目录。"
+    },
+    "mcp/CONTAINER_THIRD_PARTY_NOTICES.md": {
+      "sections": [],
+      "overview": "列出 MCP 容器内的第三方软件许可。"
+    },
+    "mcp/Dockerfile": {
+      "sections": [],
+      "overview": "构建只读 MCP 服务的独立 Python 运行镜像。"
+    },
+    "mcp/OPEN_SOURCE_NOTICE": {
+      "sections": [],
+      "overview": "给出 MCP 分发包相关开源代码的归档地址和联系方式。"
+    },
+    "mcp/OPEN_SOURCE_NOTICE.license": {
+      "sections": [],
+      "overview": "记录 MCP 开源声明的版权和许可。"
+    },
+    "mcp/README.md": {
+      "sections": [],
+      "overview": "介绍独立 MCP 服务的启动、连接和工具使用方式。"
+    },
+    "mcp/THIRD_PARTY_NOTICES.md": {
+      "sections": [],
+      "overview": "汇总 MCP 依赖的许可证及归属信息。"
+    },
+    "mcp/auto_ontology_mcp/__init__.py": {
+      "sections": [],
+      "overview": "声明独立的 Auto Ontology MCP 服务包并提供版本查询。"
+    },
+    "mcp/auto_ontology_mcp/__main__.py": {
+      "sections": [],
+      "overview": "加载运行配置，构建并启动 MCP 服务。"
+    },
+    "mcp/auto_ontology_mcp/auto-ontology-api.json": {
+      "sections": [],
+      "overview": "随 MCP 包分发网关接口契约，供工具生成与参数解析使用。"
+    },
+    "mcp/auto_ontology_mcp/auto_ontology_auth.py": {
+      "sections": [],
+      "overview": "使用 Auto Ontology 作为授权服务器，验证并取得调用者的访问令牌。"
+    },
+    "mcp/auto_ontology_mcp/config.py": {
+      "sections": [],
+      "overview": "从环境读取并校验 MCP 监听端口、公开地址和后端请求设置。"
+    },
+    "mcp/auto_ontology_mcp/readiness.py": {
+      "sections": [],
+      "overview": "提供 check_readiness 工具，汇总连接与语义编译状态并说明尚缺的准备步骤。"
+    },
+    "mcp/auto_ontology_mcp/tools.py": {
+      "sections": [],
+      "overview": "以允许列表选择只读 API 操作，映射工具名称并为模型补充用途说明。"
+    },
+    "mcp/pyproject.toml": {
+      "sections": [],
+      "overview": "声明独立 MCP 包及其 FastMCP、HTTP 和数据校验依赖。"
+    },
+    "mcp/tests/test_auto_ontology_auth.py": {
+      "sections": [],
+      "overview": "区分令牌无效、授权缺失和上游服务不可用的处理路径。"
+    },
+    "mcp/tests/test_chat.py": {
+      "sections": [],
+      "overview": "模拟聊天事件流，测试提问工具能否传递进度、提取 SQL 和恢复数据行。"
+    },
+    "mcp/tests/test_config.py": {
+      "sections": [],
+      "overview": "验证启动时拒绝不可用的设置，且不采用环境中额外提供的个人令牌。"
+    },
+    "mcp/tests/test_packaging.py": {
+      "sections": [],
+      "overview": "核对 MCP 包内 OpenAPI 文件和图标是否与仓库中的权威版本一致。"
+    },
+    "mcp/tests/test_readiness.py": {
+      "sections": [],
+      "overview": "覆盖连接缺失、语义层未编译和具备问答条件时的就绪判断。"
+    },
+    "mcp/tests/test_server.py": {
+      "sections": [],
+      "overview": "检查组装后的服务只公开选定操作与手写工具，并提供完整说明。"
+    },
+    "mcp/tests/test_tools.py": {
+      "sections": [],
+      "overview": "验证工具允许列表和 API 规范一致，排除写操作及物理目录遍历。"
+    },
+    "pyproject.toml": {
+      "sections": [],
+      "overview": "声明 Python 服务运行环境、数据源驱动、构建和开发工具依赖。"
+    },
+    "skills/nvidia-ontology-management/BENCHMARK.md": {
+      "sections": [],
+      "overview": "记录本体建模、治理和发布技能的基准评估结果。"
+    },
+    "skills/nvidia-ontology-management/SKILL.md": {
+      "sections": [],
+      "overview": "指导智能体完成本体建模、治理和发布，并说明适用范围和操作顺序。"
+    },
+    "skills/nvidia-ontology-management/assets/runtime-contract.yaml": {
+      "sections": [],
+      "overview": "约定本体管理技能所需的运行环境和工具。"
+    },
+    "skills/nvidia-ontology-management/evals/evals.json": {
+      "sections": [],
+      "overview": "用建模与发布场景评估本体管理技能。"
+    },
+    "skills/nvidia-ontology-management/references/modeling.md": {
+      "sections": [],
+      "overview": "指导建模者确定业务概念、粒度、单位、映射及关联。"
+    },
+    "skills/nvidia-ontology-management/references/publication.md": {
+      "sections": [],
+      "overview": "说明如何分阶段应用、回读、认证与回滚模型变更。"
+    },
+    "skills/nvidia-ontology-management/references/write-api.md": {
+      "sections": [],
+      "overview": "列出通过网关进行受控写入的操作和授权要求。"
+    },
+    "skills/nvidia-ontology-management/skill-card.md": {
+      "sections": [],
+      "overview": "向技能目录介绍本体建模、治理和发布的能力与前置条件。"
+    },
+    "skills/nvidia-ontology-management/skill.oms.sig": {
+      "sections": [],
+      "overview": "保存本体管理技能的 CI 签名。"
+    },
+    "skills/nvidia-ontology-query/BENCHMARK.md": {
+      "sections": [],
+      "overview": "记录语义检索和 SQL 验证技能的基准评估结果。"
+    },
+    "skills/nvidia-ontology-query/SKILL.md": {
+      "sections": [],
+      "overview": "指导智能体完成语义检索和 SQL 验证，并说明适用范围和操作顺序。"
+    },
+    "skills/nvidia-ontology-query/assets/runtime-contract.yaml": {
+      "sections": [],
+      "overview": "约定查询技能所需的运行环境和工具。"
+    },
+    "skills/nvidia-ontology-query/evals/evals.json": {
+      "sections": [],
+      "overview": "用查询和结果校验场景评估查询技能。"
+    },
+    "skills/nvidia-ontology-query/references/query-validation.md": {
+      "sections": [],
+      "overview": "指导智能体核验 SQL、结果行和最终答复是否一致。"
+    },
+    "skills/nvidia-ontology-query/references/stack.md": {
+      "sections": [],
+      "overview": "解释查询服务组成及各环节的职责。"
+    },
+    "skills/nvidia-ontology-query/skill-card.md": {
+      "sections": [],
+      "overview": "向技能目录介绍语义检索和 SQL 验证的能力与前置条件。"
+    },
+    "skills/nvidia-ontology-query/skill.oms.sig": {
+      "sections": [],
+      "overview": "保存查询技能的 CI 签名。"
+    },
+    "skills/nvidia-ontology-setup/BENCHMARK.md": {
+      "sections": [],
+      "overview": "记录环境安装、摄取和就绪验证技能的基准评估结果。"
+    },
+    "skills/nvidia-ontology-setup/SKILL.md": {
+      "sections": [],
+      "overview": "指导智能体完成环境安装、摄取和就绪验证，并说明适用范围和操作顺序。"
+    },
+    "skills/nvidia-ontology-setup/assets/runtime-contract.yaml": {
+      "sections": [],
+      "overview": "描述部署技能依赖的运行环境。"
+    },
+    "skills/nvidia-ontology-setup/evals/evals.json": {
+      "sections": [],
+      "overview": "通过安装和就绪验证场景评估部署技能。"
+    },
+    "skills/nvidia-ontology-setup/references/troubleshooting.md": {
+      "sections": [],
+      "overview": "提供部署失败、服务连接及摄取故障的诊断步骤。"
+    },
+    "skills/nvidia-ontology-setup/skill-card.md": {
+      "sections": [],
+      "overview": "向技能目录介绍环境安装、摄取和就绪验证的能力与前置条件。"
+    },
+    "skills/nvidia-ontology-setup/skill.oms.sig": {
+      "sections": [],
+      "overview": "保存部署技能的 CI 签名。"
+    }
+  }
+}
